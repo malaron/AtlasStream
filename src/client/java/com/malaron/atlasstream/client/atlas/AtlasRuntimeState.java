@@ -515,6 +515,11 @@ public final class AtlasRuntimeState {
 
 	// A build finished before Iris created its pipeline is held until it exists, since the GPU side needs Iris's
 	// PBR holders. Only the cheap GPU step waits; the images are already built.
+	private static String coldHeap() {
+		Runtime runtime = Runtime.getRuntime();
+		return "heap " + ((runtime.totalMemory() - runtime.freeMemory()) >> 20) + " of " + (runtime.maxMemory() >> 20) + " MiB";
+	}
+
 	private static void activateOrPark(boolean defer, Runnable activate) {
 		if (defer && !irisActivationReady()) {
 			parkedActivation = activate;
@@ -2265,6 +2270,8 @@ public final class AtlasRuntimeState {
 				throw exception;
 			}
 		}
+		long coldStart = System.nanoTime();
+		AtlasStream.LOGGER.info("Cold low-atlas build started (no disk cache); {}", coldHeap());
 		CompletableFuture<IrisPbrAtlasReducer.Images> pbrFuture = null;
 		NativeImage atlas = new NativeImage(layout.width(), layout.height(), true);
 		mipLevels.add(atlas);
@@ -2291,10 +2298,14 @@ public final class AtlasRuntimeState {
 			}
 			if (reducePbr && !preserveOriginalLayout) {
 				pbrFuture = CompletableFuture.supplyAsync(() -> {
+					long pbrStart = System.nanoTime();
 					try {
-						return IrisPbrAtlasReducer.buildRepacked(
+						IrisPbrAtlasReducer.Images built = IrisPbrAtlasReducer.buildRepacked(
 							resourceManager, regions, layout, lowMipLevelCount, buildGeneration
 						);
+						AtlasStream.LOGGER.info("Cold low-atlas build: PBR reduction took {} ms; {}",
+							(System.nanoTime() - pbrStart) / 1_000_000L, coldHeap());
+						return built;
 					} catch (IOException exception) {
 						throw new java.io.UncheckedIOException(exception);
 					}
@@ -2373,10 +2384,16 @@ public final class AtlasRuntimeState {
 			if (AtlasStreamClient.getConfig().debugTintLowResolution()) {
 				mipLevels.forEach(AtlasRuntimeState::tintMagenta);
 			}
+			AtlasStream.LOGGER.info("Cold low-atlas build: sprites and mips done at {} ms; {}",
+				(System.nanoTime() - coldStart) / 1_000_000L, coldHeap());
 			IrisPbrAtlasReducer.Images pbrImages = null;
 			if (pbrFuture != null) {
+				long pbrWaitStart = System.nanoTime();
 				try {
 					pbrImages = pbrFuture.join();
+					AtlasStream.LOGGER.info("Cold low-atlas build: waited {} ms for PBR reduction; done at {} ms; {}",
+						(System.nanoTime() - pbrWaitStart) / 1_000_000L,
+						(System.nanoTime() - coldStart) / 1_000_000L, coldHeap());
 				} catch (java.util.concurrent.CompletionException exception) {
 					if (exception.getCause() instanceof BuildCancelledException cancelled) {
 						throw cancelled;
@@ -2401,7 +2418,12 @@ public final class AtlasRuntimeState {
 			);
 			if (cacheKey != null) {
 				checkBuildCurrent(buildGeneration);
+				long storeStart = System.nanoTime();
 				ReducedAtlasCache.store(cacheKey, mipLevels, pbrImages);
+				AtlasStream.LOGGER.info("Cold low-atlas build: disk cache write {} ms; {}",
+					(System.nanoTime() - storeStart) / 1_000_000L, coldHeap());
+				AtlasStream.LOGGER.info("Cold low-atlas build total {} ms",
+					(System.nanoTime() - coldStart) / 1_000_000L);
 			}
 			return new LowAtlasImage(
 				mipLevels,
