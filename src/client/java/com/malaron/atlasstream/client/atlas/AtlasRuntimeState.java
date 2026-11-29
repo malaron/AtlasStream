@@ -3383,6 +3383,57 @@ public final class AtlasRuntimeState {
 		}
 	}
 
+	public static List<String> animationDebugLines(TextureAtlas atlas, TextureAtlasSprite sprite) {
+		if (!sprite.isAnimated()) {
+			throw new IllegalArgumentException("Sprite is not animated: " + sprite.contents().name());
+		}
+		var accessor = (TextureAtlasAccessor) atlas;
+		int stateIndex = 0;
+		SpriteContents.AnimationState state = null;
+		for (TextureAtlasSprite candidate : accessor.atlasStream$getSprites()) {
+			if (!candidate.isAnimated()) {
+				continue;
+			}
+			if (stateIndex >= accessor.atlasStream$getAnimatedTextureStates().size()) {
+				throw new IllegalStateException("Fewer animation states than animated sprites");
+			}
+			if (candidate == sprite) {
+				state = accessor.atlasStream$getAnimatedTextureStates().get(stateIndex);
+				break;
+			}
+			stateIndex++;
+		}
+		if (state == null) {
+			throw new IllegalStateException("Sprite animation state is unavailable");
+		}
+		String name = sprite.contents().name().toString();
+		AnimatedSpriteData animation = animatedSprites.stream()
+			.filter(candidate -> candidate.region().identifier().equals(sprite.contents().name()))
+			.findFirst().orElse(null);
+		var stateAccessor = (SpriteAnimationStateAccessor) state;
+		List<String> lines = new ArrayList<>();
+		lines.add(name + ": vanilla frame=" + stateAccessor.atlasStream$getFrame()
+			+ ", subframe=" + stateAccessor.atlasStream$getSubFrame()
+			+ ", streamed=" + spriteFrames.get(name)
+			+ ", low atlas=" + (animation == null ? "missing" : "frame position " + animation.lastFramePosition));
+		NearAtlas near = nearAtlas;
+		lines.add(near == null ? "Near: inactive" : near.animationDebugLine(sprite));
+		Map<String, Integer> frames = new java.util.TreeMap<>();
+		int preparing = 0;
+		for (var entry : animatedTiles.entrySet()) {
+			int index = entry.getValue().names().indexOf(name);
+			if (index >= 0) {
+				frames.merge(String.valueOf(entry.getValue().frames()[index]), 1, Integer::sum);
+				if (preparingTiles.containsKey(entry.getKey())) {
+					preparing++;
+				}
+			}
+		}
+		lines.add("Virtual tiles: active=" + activeAnimatedSprites.contains(name)
+			+ ", recorded frames=" + frames + ", preparing=" + preparing);
+		return lines;
+	}
+
 	private static List<NativeImage> blendMipLevels(
 		List<NativeImage> current,
 		List<NativeImage> next,

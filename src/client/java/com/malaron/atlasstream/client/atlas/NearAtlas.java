@@ -1279,6 +1279,15 @@ public final class NearAtlas implements AutoCloseable {
 		);
 	}
 
+	String animationDebugLine(TextureAtlasSprite sprite) {
+		PreparedFrame prepared = preparing.get(sprite);
+		return "Near: resident=" + resident.containsKey(sprite)
+			+ ", active=" + activeSprites.contains(sprite)
+			+ ", last=" + lastFrame.get(sprite)
+			+ ", pending=" + pendingFrames.get(sprite)
+			+ ", preparing=" + (prepared == null ? "none" : prepared.key() + " (done=" + prepared.levels().isDone() + ")");
+	}
+
 	public List<String> sectionDebugLines(String label, int x, int y, int z) {
 		List<String> lines = new ArrayList<>();
 		String section = label + " section " + x + "," + y + "," + z;

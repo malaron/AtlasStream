@@ -92,6 +92,12 @@ public final class LodCommands {
 								.executes(context -> reportSpriteAlpha(context.getSource(), StringArgumentType.getString(context, "sprite"))))
 					)
 					.then(
+						literal("animation-debug")
+							.requires(net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource::attended)
+							.then(argument("sprite", StringArgumentType.greedyString())
+								.executes(context -> reportAnimation(context.getSource(), StringArgumentType.getString(context, "sprite"))))
+					)
+					.then(
 						literal("tile-proof")
 							.requires(net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource::attended)
 							.then(argument("sprite", StringArgumentType.greedyString())
@@ -425,6 +431,37 @@ public final class LodCommands {
 		} catch (RuntimeException exception) {
 			AtlasStream.LOGGER.error("Could not prove virtual tile for {}", id, exception);
 			source.sendError(Component.literal("Virtual tile proof failed: " + exception.getMessage()));
+			return 0;
+		}
+	}
+
+	private static int reportAnimation(
+		net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource source, String spriteName
+	) {
+		var id = net.minecraft.resources.Identifier.tryParse(spriteName);
+		var texture = source.getClient().getTextureManager().getTexture(
+			net.minecraft.client.renderer.texture.TextureAtlas.LOCATION_BLOCKS
+		);
+		if (id == null || !(texture instanceof net.minecraft.client.renderer.texture.TextureAtlas atlas)) {
+			source.sendError(Component.literal("Invalid sprite or block atlas unavailable"));
+			return 0;
+		}
+		var sprite = ((TextureAtlasAccessor) atlas).atlasStream$getSprites().stream()
+			.filter(candidate -> candidate.contents().name().equals(id))
+			.findFirst();
+		if (sprite.isEmpty()) {
+			source.sendError(Component.literal("Sprite not found: " + id));
+			return 0;
+		}
+		try {
+			for (String line : AtlasRuntimeState.animationDebugLines(atlas, sprite.get())) {
+				source.sendFeedback(Component.literal(line));
+				AtlasStream.LOGGER.info("Animation debug: {}", line);
+			}
+			return 1;
+		} catch (IllegalArgumentException | IllegalStateException exception) {
+			AtlasStream.LOGGER.error("Could not inspect animation for {}", id, exception);
+			source.sendError(Component.literal("Could not inspect animation: " + exception.getMessage()));
 			return 0;
 		}
 	}

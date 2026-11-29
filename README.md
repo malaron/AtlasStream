@@ -332,6 +332,7 @@ temporarily exceed it.
 | `/atlasstream vram` | Print GPU and atlas VRAM information. |
 | `/atlasstream cache` | Print streaming/cache status. |
 | `/atlasstream near-debug` | Report near-atlas misses and slot pressure. |
+| `/atlasstream animation-debug <sprite>` | Report an animated sprite's frame and streaming state. |
 
 <details>
 <summary><strong>Advanced diagnostic and comparison commands</strong></summary>
