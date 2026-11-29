@@ -52,6 +52,29 @@ public abstract class TextureAtlasVirtualMixin implements VirtualAtlasFlag {
 		}
 	}
 
+	@Inject(method = "upload", at = @At("TAIL"))
+	private void atlasStream$reportVirtualAnimationMemory(SpriteLoader.Preparations preparations, CallbackInfo callback) {
+		if (!atlasStream$virtual) {
+			return;
+		}
+		var states = ((TextureAtlasAccessor) this).atlasStream$getAnimatedTextureStates();
+		int frames = 0;
+		long bytes = 0;
+		for (var state : states) {
+			for (GpuTextureView view : ((SpriteAnimationStateAccessor) state).atlasStream$getFrameTextures().values()) {
+				var texture = view.texture();
+				for (int level = 0; level < texture.getMipLevels(); level++) {
+					bytes += (long) texture.getWidth(level) * texture.getHeight(level) * 4;
+				}
+				frames++;
+			}
+		}
+		AtlasStream.LOGGER.info(
+			"Virtual block atlas animation frames: {} states, {} GPU textures, estimated {} MiB",
+			states.size(), frames, bytes / (1024 * 1024)
+		);
+	}
+
 	// A virtual atlas keeps the stitched size for sprite coordinates but only holds a placeholder texture.
 	@Inject(method = "createTexture", at = @At("HEAD"), cancellable = true)
 	private void atlasStream$createPlaceholder(int newWidth, int newHeight, int newMipLevel, CallbackInfo callback) {
