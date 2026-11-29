@@ -144,6 +144,8 @@ public final class NearAtlas implements AutoCloseable {
 	private static final double SHIFT1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "12"));
 	private static final double SHIFT2_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "20"));
 	private static final double SHIFT_HYSTERESIS_BLOCKS = 6.0;
+	private static final int MAX_SHIFT_LIMIT = Integer.getInteger("atlasstream.nearMaxShift", 2);
+	private static final boolean SHRINK_MOVES = !"false".equals(System.getProperty("atlasstream.nearShrinkMove"));
 	private static final int MAX_RESCALES_IN_FLIGHT = 6;
 	private static final int MIN_SHIFTED_SIDE = 64;
 	private final java.util.Set<TextureAtlasSprite> rescaling = new java.util.HashSet<>();
@@ -823,7 +825,7 @@ public final class NearAtlas implements AutoCloseable {
 			return 0;
 		}
 		int byHeight = height <= 16384 ? 2 : height <= 32768 ? 1 : 0;
-		return Math.min(byHeight, Integer.numberOfTrailingZeros(cell));
+		return Math.min(Math.min(byHeight, MAX_SHIFT_LIMIT), Integer.numberOfTrailingZeros(cell));
 	}
 
 	private int shiftFor(TextureAtlasSprite sprite, double blocks, int current, boolean resident) {
@@ -900,7 +902,7 @@ public final class NearAtlas implements AutoCloseable {
 		} else {
 			int[] size = slotSize(current.width, current.height, current.padX, current.padY, shift);
 			// A small slot elsewhere lets the old large slot return whole; otherwise shrink in place.
-			int[] moved = CompactFreeSlots.isLarge(size[0], size[1]) ? null : freeSlots.allocate(size[0], size[1]);
+			int[] moved = !SHRINK_MOVES || CompactFreeSlots.isLarge(size[0], size[1]) ? null : freeSlots.allocate(size[0], size[1]);
 			target = moved != null
 				? new Geometry(moved[0], moved[1], current.width, current.height, current.padX, current.padY,
 					current.bigX, current.bigY, size[0], size[1], shift)
