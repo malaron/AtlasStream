@@ -1420,6 +1420,44 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	public List<String> debugLines() {
+		List<String> lines = new ArrayList<>(baseDebugLines());
+		lines.addAll(mipBrightnessLines());
+		return lines;
+	}
+
+	// Average brightness of each stored mip level for resident sprites matching -Datlasstream.mipProbe.
+	private List<String> mipBrightnessLines() {
+		String probe = System.getProperty("atlasstream.mipProbe", "packed_mud");
+		List<String> lines = new ArrayList<>();
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			TextureAtlasSprite sprite = entry.getKey();
+			if (!sprite.contents().name().getPath().contains(probe) || lines.size() >= 3) {
+				continue;
+			}
+			NativeImage[] mips = ((SpriteContentsAccessor) sprite.contents()).atlasStream$getMipImages();
+			StringBuilder line = new StringBuilder("Near mip brightness " + sprite.contents().name() + " shift "
+				+ entry.getValue().shift + " (" + mips.length + " stored levels):");
+			for (int level = 0; level < mips.length; level++) {
+				NativeImage image = mips[level];
+				long sum = 0;
+				long count = 0;
+				for (int y = 0; y < image.getHeight(); y++) {
+					for (int x = 0; x < image.getWidth(); x++) {
+						int pixel = image.getPixel(x, y);
+						if (((pixel >>> 24) & 0xFF) != 0) {
+							sum += ((pixel >> 16) & 0xFF) + ((pixel >> 8) & 0xFF) + (pixel & 0xFF);
+							count++;
+						}
+					}
+				}
+				line.append(String.format(java.util.Locale.ROOT, " L%d=%.2f", level, count == 0 ? 0.0 : sum / (3.0 * count)));
+			}
+			lines.add(line.toString());
+		}
+		return lines;
+	}
+
+	private List<String> baseDebugLines() {
 		long bytes = committedBytes();
 		return List.of(
 			"Near slot sizes: " + slotSizeSummary(),
