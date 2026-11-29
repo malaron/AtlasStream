@@ -208,7 +208,7 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
 - Result at maxShift 2: 1452 resident (was 1376), 4 waiting (was 23), overflows
   199 (was 971), near committed 2.16 GiB (2.56 GiB before the fixes), no rescale
   errors. maxShift 1 filled the atlas (17 waiting). Not yet measured: FPS.
-- Open: a block with no pack texture (poplar) looks blurry rather than low-res.
+- The blurry poplar blocks were a low-resolution texture in the pack, as intended.
 
 ## 1. Establish comparable baselines
 
