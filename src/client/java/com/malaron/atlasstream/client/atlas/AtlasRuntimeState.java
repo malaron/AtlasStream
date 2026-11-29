@@ -1624,6 +1624,58 @@ public final class AtlasRuntimeState {
 		);
 	}
 
+	public static synchronized List<String> nearVirtualOverlapLines() {
+		NearAtlas near = nearAtlas;
+		VirtualTextureGpuCache cache = virtualTextureGpuCache;
+		VirtualTextureGpuPageTable pageTable = virtualTextureGpuPageTable;
+		TextureAtlas atlas = previewedAtlas;
+		if (near == null || !near.isUsable() || cache == null || pageTable == null || atlas == null) {
+			return List.of("Near/virtual overlap: unavailable (needs the near atlas and the virtual cache)");
+		}
+		int atlasWidth = ((TextureAtlasAccessor) atlas).atlasStream$getWidth();
+		int atlasHeight = ((TextureAtlasAccessor) atlas).atlasStream$getHeight();
+		int mips = pageTable.layout().mipLevelCount();
+		Set<VirtualTextureTileKey> overlap = new java.util.HashSet<>();
+		long[] perMip = new long[mips];
+		List<TextureAtlasSprite> residentSprites = near.residentSpriteList();
+		int spritesWithTiles = 0;
+		for (TextureAtlasSprite sprite : residentSprites) {
+			int x0 = (int) Math.floor(sprite.getU0() * atlasWidth);
+			int y0 = (int) Math.floor(sprite.getV0() * atlasHeight);
+			int x1 = Math.max(x0, (int) Math.ceil(sprite.getU1() * atlasWidth) - 1);
+			int y1 = Math.max(y0, (int) Math.ceil(sprite.getV1() * atlasHeight) - 1);
+			boolean any = false;
+			for (int mip = 0; mip < mips; mip++) {
+				for (int tileY = (y0 >> mip) / VIRTUAL_TILE_SIZE; tileY <= (y1 >> mip) / VIRTUAL_TILE_SIZE; tileY++) {
+					for (int tileX = (x0 >> mip) / VIRTUAL_TILE_SIZE; tileX <= (x1 >> mip) / VIRTUAL_TILE_SIZE; tileX++) {
+						VirtualTextureTileKey key = new VirtualTextureTileKey(generation, mip, tileX, tileY);
+						if (cache.isResident(key) && overlap.add(key)) {
+							perMip[mip]++;
+							any = true;
+						}
+					}
+				}
+			}
+			if (any) {
+				spritesWithTiles++;
+			}
+		}
+		long bytesPerTile = cache.size() == 0 ? 0L : cache.usedBytes() / cache.size();
+		StringBuilder mipText = new StringBuilder();
+		for (int mip = 0; mip < mips; mip++) {
+			if (perMip[mip] > 0) {
+				mipText.append(" mip").append(mip).append('=').append(perMip[mip]);
+			}
+		}
+		return List.of(
+			"Near/virtual overlap: " + spritesWithTiles + " of " + residentSprites.size()
+				+ " near-resident sprites also have virtual tiles; " + overlap.size() + " of "
+				+ cache.size() + " resident virtual tiles overlap them (about "
+				+ overlap.size() * bytesPerTile / (1024 * 1024) + " MiB of "
+				+ cache.usedBytes() / (1024 * 1024) + " MiB used);" + mipText
+		);
+	}
+
 	public static synchronized VirtualTextureSamplingViews virtualTextureSamplingViews(boolean useVirtualTexture) {
 		VirtualTextureGpuPageTable pageTable = virtualTextureGpuPageTable;
 		VirtualTextureGpuCache cache = virtualTextureGpuCache;

@@ -290,6 +290,10 @@ public final class NearAtlas implements AutoCloseable {
 		return !closed && !failed;
 	}
 
+	List<TextureAtlasSprite> residentSpriteList() {
+		return new java.util.ArrayList<>(resident.keySet());
+	}
+
 	boolean isResident(TextureAtlasSprite sprite) {
 		return isUsable() && resident.containsKey(sprite);
 	}

@@ -319,6 +319,10 @@ public final class LodCommands {
 					+ status.capturedSpriteUses() + " Sodium sprite-use events captured."
 			)
 		);
+		for (String line : AtlasRuntimeState.nearVirtualOverlapLines()) {
+			source.sendFeedback(Component.literal(line));
+			AtlasStream.LOGGER.info("{}", line);
+		}
 		return 1;
 	}
 
