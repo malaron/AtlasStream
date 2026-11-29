@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.malaron.atlasstream.client.atlas.IrisPbrAtlasReducer;
+import com.malaron.atlasstream.client.atlas.SparseGlTexture;
 import com.malaron.atlasstream.client.mixin.AbstractTextureAccessor;
 
 import com.mojang.renderpearl.api.textures.GpuTexture;
@@ -16,8 +17,7 @@ import com.mojang.renderpearl.api.textures.GpuTexture;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 
-// Estimates GPU memory held by registered textures (assumes 4 bytes per pixel). It cannot see
-// shader render targets, buffers or driver overhead, so it is a lower bound on total VRAM.
+// Estimates non-sparse registered textures at 4 bytes per pixel; this is not total GPU memory.
 public final class VramReport {
 	record Entry(String name, int width, int height, int layers, int mips, long bytes) {
 	}
@@ -72,7 +72,10 @@ public final class VramReport {
 		long total = entries.stream().mapToLong(Entry::bytes).sum();
 		entries.sort(Comparator.comparingLong(Entry::bytes).reversed());
 		List<String> lines = new ArrayList<>();
-		lines.add(String.format("Registered textures: %d, about %.2f GiB (lower bound; excludes shader targets/buffers)", entries.size(), gib(total)));
+		lines.add(String.format(
+			"Registered non-sparse textures: %d, estimated %.2f GiB (4 bytes/texel; excludes sparse textures and other GPU allocations)",
+			entries.size(), gib(total)
+		));
 		for (int index = 0; index < Math.min(topCount, entries.size()); index++) {
 			Entry entry = entries.get(index);
 			lines.add(String.format(
@@ -90,7 +93,7 @@ public final class VramReport {
 		} catch (RuntimeException exception) {
 			return;
 		}
-		if (gpu == null || !seen.add(gpu)) {
+		if (gpu == null || !seen.add(gpu) || (gpu instanceof SparseGlTexture sparse && sparse.isSparse())) {
 			return;
 		}
 		long bytes = 0;

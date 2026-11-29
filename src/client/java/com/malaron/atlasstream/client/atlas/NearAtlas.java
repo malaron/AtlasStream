@@ -466,7 +466,7 @@ public final class NearAtlas implements AutoCloseable {
 			throw exception;
 		}
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
-		GpuTexture texture = new SparseGlTexture("AtlasStream near remap", cellsX, rows, 1, id);
+		GpuTexture texture = new SparseGlTexture("AtlasStream near remap", cellsX, rows, 1, id, false);
 		try {
 			remapView = RenderSystem.getDevice().createTextureView(texture);
 		} catch (RuntimeException | Error exception) {
@@ -1816,7 +1816,7 @@ public final class NearAtlas implements AutoCloseable {
 				throw exception;
 			}
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
-			GpuTexture texture = new SparseGlTexture(label, width, height, mipLevels, id);
+			GpuTexture texture = new SparseGlTexture(label, width, height, mipLevels, id, true);
 			GpuTextureView view;
 			try {
 				view = RenderSystem.getDevice().createTextureView(texture);

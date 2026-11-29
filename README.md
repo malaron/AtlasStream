@@ -336,8 +336,10 @@ temporarily exceed it.
 <details>
 <summary><strong>Advanced diagnostic and comparison commands</strong></summary>
 
-`/atlasstream vram` prints a VRAM report, and an F3 debug entry shows the
-current mode and atlas state. With Iris, `/atlasstream near-debug` reports
+`/atlasstream vram` estimates registered non-sparse textures at four bytes per
+texel; it excludes sparse textures and other GPU allocations, and is not total
+VRAM usage. Near-atlas committed memory is reported separately. An F3 debug
+entry shows the current mode and atlas state. With Iris, `/atlasstream near-debug` reports
 missing near-atlas sprites and targeted block sections, writes details to the
 log, and includes slot-pressure information.
 `/atlasstream sprite-alpha minecraft:block/poppy` compares selected source, original CPU
