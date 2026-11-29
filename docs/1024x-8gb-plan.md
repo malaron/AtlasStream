@@ -142,6 +142,19 @@ not identify which allocations exhausted the heap. This is system memory,
 not evidence of a VRAM exhaustion. The near-atlas diagnostic reported the
 camera section's 13 recorded sprites resident before the switch.
 
+### Portal freeze with Iris, resolved 2026-11-29
+
+The Nether portal was frozen with Kappa. The animation diagnostics showed the
+streamed, low-atlas and near-atlas frames all following vanilla, while the
+virtual tiles holding the portal stayed on stale frames. Bisecting through
+jars (`46ad532` works, `ed340df` frozen, then within the virtual-cache branch
+`80205d4`, `664d8ad` and `b8dde95` work, `c9edd35` frozen) located the change
+to the commit enabling final POM sampling, which makes Kappa's terrain albedo
+read come from the virtual tile cache. Under Iris those tiles are not
+refreshed for animation. Tiles containing animated sprites are now kept out of
+the cache while an Iris pack is active, so those sprites read the animated
+atlas. The shaders-off tile refresh path is unchanged.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
