@@ -88,6 +88,29 @@ Same pack, shader and settings as the flight sample; 30 seconds stationary:
   The diagnostic was updated to exclude sparse textures and to label the
   remaining registered-texture estimate as incomplete.
 
+### Development warm reload, 2026-11-28
+
+The same 1024x pack was reloaded with F3+T while already in the game. Sampling
+was approximately once per second; values below are sampled peaks, not
+guaranteed instantaneous peaks.
+
+- Minecraft resident system RAM rose from about 17,520 MiB at reload start
+  to 21,826 MiB during mip generation. Process private/committed memory
+  peaked at 36,890 MiB; this is not the same as resident physical RAM.
+- GPU-wide memory peaked at 12,277 MiB during the reload. This includes other
+  applications and cannot be attributed entirely to Minecraft.
+- Sprite loading took 10.04 seconds; mip generation completed 56.96 seconds
+  after stitching. The source block atlas was virtual. The cached reduced
+  atlas rebuild and activation took 15.17 seconds.
+- This is a warm in-game reload, not a cold launch, and is not an 8 GiB
+  laptop measurement. Reload can overlap old and new resources.
+- Source inspection identified a separate GPU allocation candidate: vanilla
+  creates GPU textures for individual animation frames when it constructs
+  block-atlas animation states. The virtual atlas skips animation uploads,
+  but still creates these states. Their actual memory cost is not yet
+  measured. Investigate a CPU-only state for the virtual block atlas while
+  preserving frame timing, interpolation, reload and non-virtual behavior.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
