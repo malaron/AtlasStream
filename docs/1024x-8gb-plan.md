@@ -69,6 +69,25 @@ high-resolution distance, 8-block hysteresis, 32px low-atlas target and
   mip generation 51.28 seconds after stitching. The cached low atlas was
   reported ready about 12 seconds after its rebuild began.
 
+### Development stationary sample, 2026-11-28
+
+Same pack, shader and settings as the flight sample; 30 seconds stationary:
+
+- 62.4 FPS; frame timing average 10.79 ms, p95 16.07 ms and maximum 25.25 ms.
+- Near-atlas refresh 1,671.4 ms, including 1,398.5 ms of slot pressure;
+  no evictions or sprite uploads occurred during the sample.
+- Near atlas: 651 resident, 648 waiting and 3,948.9 MiB committed. The
+  210 resident 1088x1088 slots occupied 97% of resident slot area; 621 of
+  the waiting slots were 1088x1088.
+- Virtual cache: 3,025 resident tiles, 773,643 KiB used of 773,643 KiB.
+  During the sample, 47,193 request events were blocked, none within the
+  32-block near distance. This does not measure visible misses.
+- The old `/atlasstream vram` output included sparse PBR textures using their
+  full virtual dimensions rather than committed pages. Its reported total is
+  not a valid lower bound and must not be added to near-atlas committed memory.
+  The diagnostic was updated to exclude sparse textures and to label the
+  remaining registered-texture estimate as incomplete.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
