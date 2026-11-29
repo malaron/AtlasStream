@@ -107,9 +107,21 @@ guaranteed instantaneous peaks.
 - Source inspection identified a separate GPU allocation candidate: vanilla
   creates GPU textures for individual animation frames when it constructs
   block-atlas animation states. The virtual atlas skips animation uploads,
-  but still creates these states. Their actual memory cost is not yet
-  measured. Investigate a CPU-only state for the virtual block atlas while
-  preserving frame timing, interpolation, reload and non-virtual behavior.
+  but still creates these states.
+
+### Virtual animation allocation measurement, 2026-11-28
+
+After restarting with the same 1024x pack, the virtual block atlas reported
+44 animation states and 373 frame textures, estimated at 371 MiB of RGBA8
+texture data including mip levels. The user reported that animations looked
+normal. This is a texture-size estimate, not a measured reduction in GPU-wide
+usage or loading peak; it excludes driver allocation overhead and temporary
+staging buffers.
+
+Investigate an opt-in CPU-only state for the virtual block atlas while
+preserving frame timing, interpolation, reload and non-virtual behavior.
+Compare allocation and loading peaks, then verify animations and reloads in
+game before enabling the optimization by default.
 
 ## 1. Establish comparable baselines
 
