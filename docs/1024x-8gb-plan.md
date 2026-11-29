@@ -155,6 +155,26 @@ refreshed for animation. Tiles containing animated sprites are now kept out of
 the cache while an Iris pack is active, so those sprites read the animated
 atlas. The shaders-off tile refresh path is unchanged.
 
+### Loading time after parallel mip generation, 2026-11-29
+
+Same pack, RTX 5080, Kappa, 10,816 MiB heap. Vanilla generates every sprite's
+mip chain on one thread; it now runs across the common pool with identical
+output (`b15de21`).
+
+- Mip generation: 50.1 s before, 10.0 s after (1,982 sprites).
+- Sprite load 4.9 s, stitch 70 ms. A warm reload took about 28 s from start to
+  ready, against roughly 100 s before.
+- The logged "Reduced atlas build and activation" time includes activation
+  being parked until the Iris pipeline exists (world join), so it overstates
+  load cost. After join, near-atlas creation and activation took about 2 s.
+- Cold low-atlas build (no disk cache) took 15.0 s: sprites and mips 7.1 s,
+  then PBR reduction finished at 14.9 s, so it sets the pace. Disk cache write
+  took 73 ms. Heap stayed at 2.1-3.4 GiB of 10.6 GiB. A warm build (cache hit)
+  took about 13 s, so the cache saves little.
+- Loading RAM is not the constraint on this machine; the remaining loading
+  cost is the PBR reduction (about 8 s beyond the albedo work). It was not
+  optimized yet. Peak RAM during mip generation was not sampled.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
