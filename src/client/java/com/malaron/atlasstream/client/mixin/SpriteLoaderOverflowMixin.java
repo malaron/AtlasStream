@@ -1,7 +1,12 @@
 package com.malaron.atlasstream.client.mixin;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+import com.llamalad7.mixinextras.sugar.Local;
 
 import com.malaron.atlasstream.AtlasStream;
 import com.malaron.atlasstream.client.atlas.DownscalableSprite;
@@ -111,6 +116,27 @@ public abstract class SpriteLoaderOverflowMixin {
 			limit,
 			divisor
 		);
+	}
+
+	/**
+	 * Vanilla generates every sprite's mip chain on one thread, which dominates loading with large packs. Sprites
+	 * are independent, so the same work is spread over the common pool; the results are identical.
+	 */
+	@WrapOperation(
+		method = "stitch",
+		at = @At(value = "INVOKE", target = "Ljava/util/concurrent/CompletableFuture;runAsync(Ljava/lang/Runnable;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;")
+	)
+	private CompletableFuture<Void> atlasStream$parallelMipGeneration(
+		Runnable vanilla,
+		Executor executor,
+		Operation<CompletableFuture<Void>> original,
+		List<SpriteContents> sprites,
+		@Local(name = "mipLevel") int mipLevel
+	) {
+		if (sprites.size() < 2) {
+			return original.call(vanilla, executor);
+		}
+		return CompletableFuture.runAsync(() -> sprites.parallelStream().forEach(sprite -> sprite.increaseMipLevel(mipLevel)), executor);
 	}
 
 	@Inject(method = "stitch", at = @At("RETURN"))
