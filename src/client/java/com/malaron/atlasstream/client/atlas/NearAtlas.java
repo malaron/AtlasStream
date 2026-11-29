@@ -1715,6 +1715,7 @@ public final class NearAtlas implements AutoCloseable {
 				if (old.slotH > target.slotH) {
 					freeSlots.release(old.x, old.y + target.slotH, old.slotW, old.slotH - target.slotH);
 				}
+			} else {
 				freeSlot(old);
 			}
 			if (target.shift > old.shift) {
