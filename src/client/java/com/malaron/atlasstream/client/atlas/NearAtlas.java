@@ -1466,7 +1466,14 @@ public final class NearAtlas implements AutoCloseable {
 				buckets[bucket]++;
 			}
 		}
-		return "Near full-size large slots: " + preferred + " preferred, " + unknown + " without distance; by blocks <4/<8/<14/<28/<56/more "
+		long slotTexels = 0;
+		for (Geometry g : resident.values()) {
+			slotTexels += (long) g.slotW * g.slotH;
+		}
+		// Three layers, 4 bytes per texel, about 4/3 for the mip chain.
+		double expectedMiB = slotTexels * 3.0 * 4.0 * 4.0 / 3.0 / (1024.0 * 1024.0);
+		return "Near resident slots hold about " + String.format(java.util.Locale.ROOT, "%.0f MiB", expectedMiB)
+			+ " of texels; full-size large slots: " + preferred + " preferred, " + unknown + " without distance; by blocks <4/<8/<14/<28/<56/more "
 			+ buckets[0] + "/" + buckets[1] + "/" + buckets[2] + "/" + buckets[3] + "/" + buckets[4] + "/" + buckets[5];
 	}
 
