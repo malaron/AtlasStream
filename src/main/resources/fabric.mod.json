@@ -7,6 +7,7 @@
 	"license": "All-Rights-Reserved",
 	"icon": "assets/atlasstream/icon.png",
 	"environment": "*",
+	"accessWidener": "atlasstream.accesswidener",
 	"entrypoints": {
 		"main": [
 			"com.malaron.atlasstream.AtlasStream"

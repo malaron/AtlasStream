@@ -5,12 +5,19 @@ import com.malaron.atlasstream.client.atlas.AtlasRuntimeState;
 import com.malaron.atlasstream.client.atlas.VirtualAtlasFlag;
 import com.malaron.atlasstream.client.atlas.VirtualAtlasPolicy;
 
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+
+import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.resources.Identifier;
 
 import org.spongepowered.asm.mixin.Final;
@@ -33,6 +40,8 @@ public abstract class TextureAtlasVirtualMixin implements VirtualAtlasFlag {
 	@Shadow protected abstract void releaseTextures();
 
 	@Unique private boolean atlasStream$virtual;
+	@Unique private static final boolean atlasStream$cpuAnimations =
+		Boolean.getBoolean("atlasstream.virtualCpuAnimation");
 
 	@Override
 	public boolean atlasStream$isVirtual() {
@@ -50,6 +59,24 @@ public abstract class TextureAtlasVirtualMixin implements VirtualAtlasFlag {
 		if (atlasStream$virtual) {
 			AtlasRuntimeState.armVirtualRebuild();
 		}
+	}
+
+	@WrapOperation(
+		method = "upload",
+		at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureAtlasSprite;createAnimationState(Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;I)Lnet/minecraft/client/renderer/texture/SpriteContents$AnimationState;")
+	)
+	private SpriteContents.AnimationState atlasStream$createVirtualAnimationState(
+		TextureAtlasSprite sprite, GpuBufferSlice ubo, int uboSize, Operation<SpriteContents.AnimationState> original
+	) {
+		if (!atlasStream$virtual || !atlasStream$cpuAnimations) {
+			return original.call(sprite, ubo, uboSize);
+		}
+		SpriteContents contents = sprite.contents();
+		SpriteContents.AnimatedTexture animation = ((SpriteContentsAccessor) contents).atlasStream$getAnimatedTexture();
+		if (animation == null) {
+			return null;
+		}
+		return contents.new AnimationState(animation, new Int2ObjectOpenHashMap<>(), new GpuBufferSlice[0]);
 	}
 
 	@Inject(method = "upload", at = @At("TAIL"))
@@ -70,8 +97,8 @@ public abstract class TextureAtlasVirtualMixin implements VirtualAtlasFlag {
 			}
 		}
 		AtlasStream.LOGGER.info(
-			"Virtual block atlas animation frames: {} states, {} GPU textures, estimated {} MiB",
-			states.size(), frames, bytes / (1024 * 1024)
+			"Virtual block atlas animation frames: {} states, {} GPU textures, estimated {} MiB (CPU-only experiment: {})",
+			states.size(), frames, bytes / (1024 * 1024), atlasStream$cpuAnimations
 		);
 	}
 

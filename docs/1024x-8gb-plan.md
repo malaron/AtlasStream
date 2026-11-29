@@ -118,10 +118,12 @@ normal. This is a texture-size estimate, not a measured reduction in GPU-wide
 usage or loading peak; it excludes driver allocation overhead and temporary
 staging buffers.
 
-Investigate an opt-in CPU-only state for the virtual block atlas while
-preserving frame timing, interpolation, reload and non-virtual behavior.
-Compare allocation and loading peaks, then verify animations and reloads in
-game before enabling the optimization by default.
+An experimental CPU-only virtual-block-atlas animation state can be enabled
+with the JVM option `-Datlasstream.virtualCpuAnimation=true`. It retains
+vanilla state ticking but skips frame textures and their staging uploads;
+other atlases retain vanilla behavior. This is off by default. Compare
+allocation and loading peaks, then verify animations, interpolation, reloads
+and shader switching in game before enabling it by default.
 
 ## 1. Establish comparable baselines
 
