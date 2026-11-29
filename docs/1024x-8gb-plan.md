@@ -133,6 +133,15 @@ the option, but not with Photon. This points away from the animation
 experiment, though it does not rule out an existing AtlasStream interaction
 with Kappa. Actual GPU-wide savings and reload behavior remain unmeasured.
 
+In a subsequent test with the CPU-only option disabled, the user reported a
+static Nether portal with Kappa but animation with shaders disabled. The
+game then crashed with `OutOfMemoryError: Java heap space` after disabling
+shaders and reloading resources. The configured heap limit was 10,816 MiB;
+the log reported 9,782.9 MiB used during the reload. The crash reports do
+not identify which allocations exhausted the heap. This is system memory,
+not evidence of a VRAM exhaustion. The near-atlas diagnostic reported the
+camera section's 13 recorded sprites resident before the switch.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
