@@ -175,6 +175,27 @@ output (`b15de21`).
   cost is the PBR reduction (about 8 s beyond the albedo work). It was not
   optimized yet. Peak RAM during mip generation was not sampled.
 
+### Near atlas: overlap and mip tiering, 2026-11-29
+
+Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
+
+- `highResolutionCacheMiB` is a soft limit: a 2048 MiB run committed 2.7 GiB,
+  and nearby textures were blurry. Shrinking the budget is not a fix.
+- Near atlas and virtual cache overlap by about 100-400 MiB depending on the
+  scene, mostly item frames, held items and CTM sprites, not terrain. Not the
+  big lever. The cache cannot absorb near terrain (one full sprite is about 81
+  tiles of 3,025).
+- Mip tiering (`-Datlasstream.nearMipTiering=true`, off by default): far sprites
+  keep only coarser mip levels committed, no shader or PBR change. Fine levels
+  load back when a sprite comes close. Distance thresholds (mip0 < 12 blocks,
+  mip1 < 20) are scaled by sprite size, since a 16px sprite needs mip 0 out to
+  about 48 blocks. Without the scaling, vanilla 16px blocks drew black.
+- Result, same route: near committed 3.8 GiB to 1.86 GiB, flying 35.5 FPS vs
+  36.4, no visual problems on 1024px or vanilla blocks.
+- A 32768 atlas without tiering spilled VRAM into system RAM (1 FPS): committed
+  memory has no hard cap. Slot count is now the limit (234 sprites waiting, 537
+  evictions in 30 s, 1.0 s hitch). Next: try 24576 with tiering on.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
