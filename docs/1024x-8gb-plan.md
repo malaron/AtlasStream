@@ -1,0 +1,162 @@
+# 1024x packs on 8 GiB GPUs
+
+## Goal and constraints
+
+Load and use a 1024x resource pack on an 8 GiB GPU with lower startup memory,
+faster loading, smooth movement and correct albedo, PBR, animation and items.
+Keep nearby textures sharp wherever possible. If the working set cannot fit,
+prefer a temporary lower-resolution fallback to exceeding an AtlasStream
+allocation limit; measure and report that fallback rather than hiding it.
+
+An 8 GiB card does not provide 8 GiB to this mod alone. Minecraft, Iris, the
+shaderpack, the driver, the desktop and other applications also use GPU
+memory. AtlasStream can bound its own allocations and leave headroom, but
+cannot guarantee a system-wide ceiling against allocations it does not
+control. System RAM is a separate constraint: avoid solving VRAM pressure by
+retaining an unbounded collection of decoded 1024x images in RAM.
+
+Change one behavior at a time, retain a working fallback, and compare the
+same pack, world, settings and movement before and after each change. Do not
+patch a specific shaderpack. Keep source normal and specular maps intact and
+preserve the existing PBR appearance. Ask for a full restart when testing a
+new build.
+
+## Current evidence
+
+These are observations, not estimates of an 8 GiB laptop's peak:
+
+- On the development RTX 5080, Optimum Realism R4.2.0 1024x loaded 1,982
+  block sprites in about 6 seconds, stitched in about 30 ms, and finished
+  mip generation about 50 seconds after stitching. The source block atlas was
+  virtual; the log reports no full-size GPU texture was allocated for it.
+- The cached reduced atlas was reported ready about 14 seconds after its
+  rebuild began. The reported 169 seconds for build *and activation* included
+  waiting for a world/Iris activation; it is not the build time alone.
+- A later 30-s steady-state sample on the same machine showed GPU-wide usage
+  of 12,220-12,452 MiB and Minecraft resident system RAM of 9,976-9,982 MiB.
+  GPU usage includes the desktop and other processes. These are not loading
+  peaks and do not establish the tester's bottleneck.
+- Vanilla currently decodes sprite images into system RAM before the
+  oversized-atlas stitching hook. Streaming after that point cannot by itself
+  remove this initial CPU-memory cost.
+- In an earlier 256x test, the CPU-side terrain simulation counted 15,405
+  unique tiles under a tight distance rule versus roughly 3,025 slots in the
+  768 MiB Iris tile cache. It counted whole sprites in sections, including
+  potentially invisible surfaces. It is not a measurement of the actual
+  visible working set and does not prove virtual terrain cannot fit.
+- The Iris near-atlas budget is currently a soft limit. Enlarging its address
+  space alone did not bound committed VRAM.
+
+## 1. Establish comparable baselines
+
+1. Record the build and game/mod versions, GPU and driver, physical system
+   RAM, Java heap setting, pack stack, shaderpack and render settings.
+2. Measure both a cold start and a warm start using the same profile settings.
+   Use a separate clean cache/profile for the cold run; do not delete the
+   user's existing cache. Record when loading begins, when the menu is usable,
+   when a world is usable and when nearby detail settles.
+3. Sample GPU-wide usage and Minecraft's resident and private/committed system
+   memory throughout loading, recording the peak and the sampling interval.
+   Record other running GPU applications. Where available, record per-process
+   GPU memory too, and distinguish it from GPU-wide usage.
+4. In the same world, use `/atlasstream vram`, `/atlasstream cache` and
+   `/atlasstream perf start`. The perf sample stops automatically after
+   30 seconds. Save the complete report for both a stationary view and a
+   repeatable flight at the same distance and settings.
+5. Record visual results for terrain, cutout and translucent surfaces, PBR,
+   animated textures, held/dropped items, inventory icons and particles.
+   Capture missing or low-resolution textures and how long they persist.
+6. Repeat on the 8 GiB laptop when its log and hardware details are available.
+   A successful run on the 5080 does not establish laptop compatibility.
+
+**Exit:** comparable cold/warm timing and peak-memory data exist, including
+whether the white progress screen is blocked by image loading, mip generation,
+upload or another subsystem. The 5080 steady-state sample above is only a
+partial baseline.
+
+## 2. Bound and accelerate pack loading
+
+Trace sprite source discovery, metadata, decoding, stitching, mip generation,
+low-atlas construction and upload. Design an earlier block-atlas interception
+that maintains the original sprite dimensions and UV/layout contract while
+processing a bounded number of images at a time.
+
+- Preserve resource-pack precedence, mod-provided resources, frame sizes,
+  animation sequences, alpha/mipmap behavior and reload cancellation.
+- Produce and retain reduced representations only where needed. Keep
+  full-resolution sources accessible from the resource manager or a bounded
+  disk cache so high-resolution tiles can be rebuilt on demand.
+- Bound decoded images, generated mip data and in-flight work in **system
+  RAM**; release temporary native images promptly. Avoid simultaneous
+  unbounded decoding merely to improve throughput.
+- Do not assume a PNG can be decoded at reduced resolution without reading
+  its full source, or that all sprite sources are ordinary pack files.
+- Keep PBR source textures unchanged. Handle albedo, normal and specular
+  according to their existing distinct filtering and lifecycle requirements.
+- Do not regress non-virtual atlases, Sodium-off behavior or fallback paths.
+  Surface decode failures and provide a usable fallback where possible.
+
+Add focused tests for pack overrides, animations, transparency, cancellation
+and bounded work. Compare cold and warm runs with step 1, including peak RAM
+and GPU memory. The change passes only if the intended peak falls and the
+required visuals remain correct; report any loading-time tradeoff.
+
+## 3. Prove a bounded Iris virtual-terrain path
+
+Keep the near atlas as the default. Add an opt-in terrain-albedo experiment
+that uses the existing virtual tile/page-table infrastructure without
+changing shaderpack source. Account for all cache surfaces and metadata in
+the allocation budget.
+
+- Measure resident tiles, requested mip levels, misses, blocked requests,
+  evictions and fallback duration by distance. Distinguish unique working-set
+  snapshots from cumulative request counts or 30-s unions.
+- Determine whether CPU estimates are sufficient; investigate GPU feedback
+  only if needed. Avoid blocking readbacks and measure their cost.
+- On a miss, investigate sampling the nearest resident coarser mip before
+  using the low atlas. Test mip transitions, tile edges, filtering,
+  transparency and anisotropy.
+- Test PBR alignment and quality, shadows, animated textures and reloads with
+  multiple shaderpacks. Do not assume a mip chosen from distance alone is
+  correct for every view or shader.
+- Compare stationary and fast-flight runs against the same near-atlas
+  baseline. The experiment must demonstrate bounded allocation, fewer visible
+  misses and comparable or better FPS before becoming the default.
+
+## 4. Enforce an AtlasStream GPU budget
+
+Account for all AtlasStream-owned textures, including near-atlas committed
+pages, the tile cache's albedo/normal/specular surfaces, low atlas, page
+table and remap/metadata textures. Define budgets and headroom based on
+measured device conditions rather than assigning all 8 GiB to the mod.
+
+Enforce limits *before* admitting new work, including uploads and in-flight
+reservations. When capacity is unavailable, preserve valid existing
+residency, prioritize needed tiles, use a visible fallback and expose
+pressure in diagnostics. Test budget changes, reloads, shared pages,
+oversized sprites and cleanup. System-wide GPU usage remains subject to other
+applications; if insufficient headroom exists, report that explicitly.
+
+## 5. Retire near-atlas uses incrementally
+
+Replace terrain first only after step 3 passes. Retain the near atlas for
+consumers that still require it, and track its remaining allocations so that
+running both caches is not mistaken for a VRAM saving. Test held and dropped
+blocks, GUI icons, particles, screen effects and entities separately before
+changing each path. Remove an allocation only when no remaining consumer
+needs it and reload/shader-switch behavior is verified.
+
+## 6. Final acceptance on the target laptop
+
+- Both cold and warm 1024x loads finish, with measured peak GPU and system
+  memory. In the recorded test, GPU-wide usage stays below the 8 GiB device
+  capacity with headroom; note that external allocations cannot be guaranteed.
+- AtlasStream allocations remain within their configured limit throughout
+  loading, activation, flight and reload. Log actual peak and fallback counts.
+- Record loading-time and FPS comparisons against the step 1 baseline under
+  the same conditions. No unexplained regression is accepted.
+- Verify nearby terrain detail, PBR, cutout/translucent surfaces, shadows,
+  animation, items, icons and particles; report any visible fallback and its
+  duration. No missing or black textures are acceptable.
+- Repeat with an additional supported shaderpack and without shaders. Preserve
+  the logs and exact settings needed to reproduce failures.

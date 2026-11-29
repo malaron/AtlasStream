@@ -83,6 +83,8 @@ See [Reduced-atlas disk cache](#reduced-atlas-disk-cache) for cache behavior and
 invalidation details.
 
 Reported issues and deferred investigations are tracked in [BUGS.md](./BUGS.md).
+The loading and virtual-cache roadmap for 1024x packs on 8 GiB GPUs is in
+[docs/1024x-8gb-plan.md](./docs/1024x-8gb-plan.md).
 
 ## How it works
 
