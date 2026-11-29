@@ -1637,6 +1637,7 @@ public final class AtlasRuntimeState {
 		int mips = pageTable.layout().mipLevelCount();
 		Set<VirtualTextureTileKey> overlap = new java.util.HashSet<>();
 		long[] perMip = new long[mips];
+		Map<String, Integer> tilesBySprite = new java.util.HashMap<>();
 		List<TextureAtlasSprite> residentSprites = near.residentSpriteList();
 		int spritesWithTiles = 0;
 		for (TextureAtlasSprite sprite : residentSprites) {
@@ -1652,6 +1653,7 @@ public final class AtlasRuntimeState {
 						if (cache.isResident(key) && overlap.add(key)) {
 							perMip[mip]++;
 							any = true;
+							tilesBySprite.merge(sprite.contents().name().toString(), 1, Integer::sum);
 						}
 					}
 				}
@@ -1667,12 +1669,18 @@ public final class AtlasRuntimeState {
 				mipText.append(" mip").append(mip).append('=').append(perMip[mip]);
 			}
 		}
+		String top = tilesBySprite.entrySet().stream()
+			.sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+			.limit(12)
+			.map(entry -> entry.getKey() + "=" + entry.getValue())
+			.collect(java.util.stream.Collectors.joining(", "));
 		return List.of(
 			"Near/virtual overlap: " + spritesWithTiles + " of " + residentSprites.size()
 				+ " near-resident sprites also have virtual tiles; " + overlap.size() + " of "
 				+ cache.size() + " resident virtual tiles overlap them (about "
 				+ overlap.size() * bytesPerTile / (1024 * 1024) + " MiB of "
-				+ cache.usedBytes() / (1024 * 1024) + " MiB used);" + mipText
+				+ cache.usedBytes() / (1024 * 1024) + " MiB used);" + mipText,
+			"Top overlapping sprites (tiles): " + top
 		);
 	}
 
