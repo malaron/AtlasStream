@@ -820,10 +820,12 @@ public final class NearAtlas implements AutoCloseable {
 		return levels.stream().filter(data -> data.level >= from && data.level < below).toList();
 	}
 
-	private int baseLevelFor(TextureAtlasSprite sprite, double distance, int current, boolean resident) {
+	private int baseLevelFor(TextureAtlasSprite sprite, double blocks, int current, boolean resident) {
 		if (sprite.contents().isAnimated()) {
 			return 0;
 		}
+		// The thresholds are tuned for 1024px sprites; a smaller texture needs its fine mips at proportionally larger distances.
+		double distance = blocks * Math.max(sprite.contents().width(), sprite.contents().height()) / 1024.0;
 		int maxBase = Math.max(0, mipLevels - 1);
 		int wanted = distance < MIP0_BLOCKS ? 0 : distance < MIP1_BLOCKS ? 1 : 2;
 		if (resident && wanted > current) {
