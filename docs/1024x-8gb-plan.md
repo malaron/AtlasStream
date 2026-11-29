@@ -47,6 +47,28 @@ These are observations, not estimates of an 8 GiB laptop's peak:
 - The Iris near-atlas budget is currently a soft limit. Enlarging its address
   space alone did not bound committed VRAM.
 
+### Development flight sample, 2026-11-28
+
+Optimum Realism R4.2.0 1024x, Kappa v5.4 T5, RTX 5080, 32-block
+high-resolution distance, 8-block hysteresis, 32px low-atlas target and
+4,096 MiB near-atlas budget; 30 seconds of flight:
+
+- 36.4 FPS; frame timing average 13.60 ms, p95 22.37 ms, maximum 792.35 ms.
+- Near-atlas refresh 1,269.7 ms, including 1,008.2 ms of slot pressure and
+  580 evictions. Sprite start took 2,783.0 ms and finish/upload 3,326.8 ms.
+- Near atlas: 574 resident, 564 waiting and 3,557.3 MiB committed. Of the
+  resident slots, 183 were 1088x1088 and occupied 97% of resident slot area;
+  563 waiting slots were 1088x1088.
+- Virtual cache: 54,390 request events, of which 33,352 were blocked,
+  including 12,158 blocked within 32 blocks. These are repeated request events,
+  not unique visible tiles or a count of visible texture defects.
+- After the sample, GPU-wide use was 11,833 MiB and Minecraft resident RAM
+  was 19,735 MiB. These snapshots are not sampled peaks and GPU-wide use is
+  not exclusively Minecraft.
+- The same run's warm startup loaded sprites in 6.26 seconds and completed
+  mip generation 51.28 seconds after stitching. The cached low atlas was
+  reported ready about 12 seconds after its rebuild began.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
