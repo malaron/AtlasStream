@@ -899,9 +899,15 @@ public final class NearAtlas implements AutoCloseable {
 			}
 		} else {
 			int[] size = slotSize(current.width, current.height, current.padX, current.padY, shift);
-			target = new Geometry(current.x, current.y, current.width, current.height, current.padX, current.padY,
-				current.bigX, current.bigY, size[0], size[1], shift);
+			// A small slot elsewhere lets the old large slot return whole; otherwise shrink in place.
+			int[] moved = CompactFreeSlots.isLarge(size[0], size[1]) ? null : freeSlots.allocate(size[0], size[1]);
+			target = moved != null
+				? new Geometry(moved[0], moved[1], current.width, current.height, current.padX, current.padY,
+					current.bigX, current.bigY, size[0], size[1], shift)
+				: new Geometry(current.x, current.y, current.width, current.height, current.padX, current.padY,
+					current.bigX, current.bigY, size[0], size[1], shift);
 		}
+		boolean ownsSlot = target.x != current.x || target.y != current.y;
 		try {
 			Geometry geometry = target;
 			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
@@ -909,7 +915,7 @@ public final class NearAtlas implements AutoCloseable {
 			rescaling.add(sprite);
 			jobs.add(new Job(sprite, geometry, albedoLevels, pbr, current));
 		} catch (RuntimeException exception) {
-			if (grow) {
+			if (ownsSlot) {
 				freeSlot(target);
 			}
 			AtlasStream.LOGGER.warn("Could not rescale near sprite {}: {}", sprite.contents().name(), exception.getMessage());
@@ -1707,9 +1713,11 @@ public final class NearAtlas implements AutoCloseable {
 				if (old.slotH > target.slotH) {
 					freeSlots.release(old.x, old.y + target.slotH, old.slotW, old.slotH - target.slotH);
 				}
+				freeSlot(old);
+			}
+			if (target.shift > old.shift) {
 				rescaledDown++;
 			} else {
-				freeSlot(old);
 				rescaledUp++;
 			}
 			uncommitReleased(released);
