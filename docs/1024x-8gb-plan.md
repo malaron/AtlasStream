@@ -194,7 +194,12 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
   36.4, no visual problems on 1024px or vanilla blocks.
 - A 32768 atlas without tiering spilled VRAM into system RAM (1 FPS): committed
   memory has no hard cap. Slot count is now the limit (234 sprites waiting, 537
-  evictions in 30 s, 1.0 s hitch). Next: try 24576 with tiering on.
+  evictions in 30 s, 1.0 s hitch).
+- Larger atlases do not help: 32768 filled up and spilled to system RAM, and
+  24576 with tiering ran at 20 FPS (265 large slots, still full). Keep 16384.
+- Next: far sprites take a 1/2 or 1/4 size slot (own mip chain, shift in the
+  remap entry) instead of a full 1088x1088 slot, so many more sprites fit.
+  Same `-Datlasstream.nearMipTiering=true` switch; it replaces the mip tiering.
 
 ## 1. Establish comparable baselines
 

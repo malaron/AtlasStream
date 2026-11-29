@@ -50,9 +50,13 @@ vec2 atlasStreamNearRemap(vec2 uv, vec2 anchor) {
         }
         return vec2(cell * 0.5) / compactSize;
     }
-    float dx = floor(entry.r * 255.0 + 0.5) + floor(entry.g * 255.0 + 0.5) * 256.0 - 32768.0;
-    float dy = floor(entry.b * 255.0 + 0.5) + mod(floor(entry.a * 255.0 + 0.5), 128.0) * 256.0 - 4096.0;
-    return (texel + vec2(dx, dy) * cell) / compactSize;
+    float packedAlpha = floor(entry.a * 255.0 + 0.5);
+    float shiftScale = exp2(mod(floor(packedAlpha / 16.0), 4.0));
+    vec2 destination = vec2(
+        floor(entry.r * 255.0 + 0.5) + floor(entry.g * 255.0 + 0.5) * 256.0,
+        floor(entry.b * 255.0 + 0.5) + mod(packedAlpha, 16.0) * 256.0
+    ) * (cell / shiftScale);
+    return (destination + (texel - vec2(cellCoord) * cell) / shiftScale) / compactSize;
 }
 vec2 atlasStreamNearRemap(vec2 uv) {
     return atlasStreamNearRemap(uv, uv);
@@ -121,7 +125,11 @@ vec2 atlasStreamDisplayToOriginalScale(vec2 originalUv) {
         ) + 1.0;
         if (textureSize(gtexture, 0) == ivec2(compactSize)) {
             float cell = floor(header1.r * 255.0 + 0.5);
-            return compactSize / (vec2(nearSize.x, rows) * cell);
+            vec2 layoutSize = vec2(nearSize.x, rows) * cell;
+            ivec2 cellCoord = clamp(ivec2(floor(originalUv * vec2(nearSize.x, rows))), ivec2(0), ivec2(nearSize.x - 1, rows - 1));
+            vec4 entry = texelFetch(u_AtlasStreamNearRemap, cellCoord, 0);
+            float shiftScale = entry.a < 0.5 ? 1.0 : exp2(mod(floor(floor(entry.a * 255.0 + 0.5) / 16.0), 4.0));
+            return compactSize * shiftScale / layoutSize;
         }
     }
     ivec2 lowSize = textureSize(u_AtlasStreamLowRemap, 0);
