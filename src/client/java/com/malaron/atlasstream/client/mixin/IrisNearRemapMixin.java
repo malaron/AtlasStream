@@ -54,7 +54,7 @@ vec2 atlasStreamNearRemap(vec2 uv, vec2 anchor) {
     float shiftScale = exp2(mod(floor(packedAlpha / 16.0), 4.0));
     vec2 destination = vec2(
         floor(entry.r * 255.0 + 0.5) + floor(entry.g * 255.0 + 0.5) * 256.0,
-        floor(entry.b * 255.0 + 0.5) + mod(packedAlpha, 16.0) * 256.0
+        floor(entry.b * 255.0 + 0.5) + mod(packedAlpha, 16.0) * 256.0 + mod(floor(packedAlpha / 64.0), 2.0) * 4096.0
     ) * (cell / shiftScale);
     return (destination + (texel - vec2(cellCoord) * cell) / shiftScale) / compactSize;
 }

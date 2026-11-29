@@ -143,10 +143,13 @@ public final class NearAtlas implements AutoCloseable {
 	// On by default; nearMipTiering is the older name of the same switch.
 	private static final boolean SLOT_SCALING = Boolean.parseBoolean(System.getProperty(
 		"atlasstream.nearSlotScaling", System.getProperty("atlasstream.nearMipTiering", "true")));
-	private static final double SHIFT1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "8"));
-	private static final double SHIFT2_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "14"));
+	private static final double[] SHIFT_BLOCKS = {
+		Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "8")),
+		Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "14")),
+		Double.parseDouble(System.getProperty("atlasstream.nearMip2Blocks", "28"))
+	};
 	private static final double SHIFT_HYSTERESIS_BLOCKS = 6.0;
-	private static final int MAX_SHIFT_LIMIT = Integer.getInteger("atlasstream.nearMaxShift", 2);
+	private static final int MAX_SHIFT_LIMIT = Integer.getInteger("atlasstream.nearMaxShift", 3);
 	private static final boolean SHRINK_MOVES = !"false".equals(System.getProperty("atlasstream.nearShrinkMove"));
 	private static final int MAX_RESCALES_IN_FLIGHT = 6;
 	private static final int MIN_SHIFTED_SIDE = 64;
@@ -546,7 +549,8 @@ public final class NearAtlas implements AutoCloseable {
 				int uy = g.y / unit + j;
 				for (int i = 0; i < cw; i++) {
 					int ux = g.x / unit + i;
-					texels[j * cw + i] = packBytes(ux & 0xFF, ux >> 8, uy & 0xFF, 0x80 | (g.shift << 4) | (uy >> 8));
+					int alpha = 0x80 | (((uy >> 12) & 1) << 6) | (g.shift << 4) | ((uy >> 8) & 0x0F);
+					texels[j * cw + i] = packBytes(ux & 0xFF, ux >> 8, uy & 0xFF, alpha);
 				}
 			}
 		}
@@ -826,7 +830,11 @@ public final class NearAtlas implements AutoCloseable {
 		if (!SLOT_SCALING || !compact || isHybrid()) {
 			return 0;
 		}
-		int byHeight = height <= 16384 ? 2 : height <= 32768 ? 1 : 0;
+		// The remap entry addresses 8192 units of (cell >> shift) texels per axis.
+		int byHeight = 0;
+		while (byHeight < 3 && height <= 8192 * (cell >> (byHeight + 1))) {
+			byHeight++;
+		}
 		return Math.min(Math.min(byHeight, MAX_SHIFT_LIMIT), Integer.numberOfTrailingZeros(cell));
 	}
 
@@ -841,13 +849,20 @@ public final class NearAtlas implements AutoCloseable {
 		}
 		// The thresholds are tuned for 1024px sprites; a smaller texture needs its detail at proportionally larger distances.
 		double distance = blocks * Math.max(sprite.contents().width(), sprite.contents().height()) / 1024.0;
-		int wanted = distance < SHIFT1_BLOCKS ? 0 : distance < SHIFT2_BLOCKS ? 1 : 2;
+		int wanted = shiftAt(distance, 0.0);
 		if (resident && wanted > current) {
-			int held = distance < SHIFT1_BLOCKS + SHIFT_HYSTERESIS_BLOCKS ? 0
-				: distance < SHIFT2_BLOCKS + SHIFT_HYSTERESIS_BLOCKS ? 1 : 2;
-			wanted = Math.max(current, held);
+			wanted = Math.max(current, shiftAt(distance, -SHIFT_HYSTERESIS_BLOCKS));
 		}
 		return Math.min(max, wanted);
+	}
+
+	// Number of shift thresholds the distance has passed, with the thresholds moved by `offset` blocks.
+	private static int shiftAt(double distance, double offset) {
+		int shift = 0;
+		while (shift < SHIFT_BLOCKS.length && distance >= SHIFT_BLOCKS[shift] - offset) {
+			shift++;
+		}
+		return shift;
 	}
 
 	private int initialShift(TextureAtlasSprite sprite) {
@@ -1412,11 +1427,11 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private String tierSummary() {
-		int[] counts = new int[3];
+		int[] counts = new int[4];
 		for (Geometry g : resident.values()) {
 			counts[Math.min(counts.length - 1, g.shift)]++;
 		}
-		return "slot scale counts 1x/2x/4x smaller " + counts[0] + "/" + counts[1] + "/" + counts[2];
+		return "slot scale counts 1x/2x/4x/8x smaller " + counts[0] + "/" + counts[1] + "/" + counts[2] + "/" + counts[3];
 	}
 
 	public List<String> debugLines() {
@@ -1468,7 +1483,7 @@ public final class NearAtlas implements AutoCloseable {
 				+ String.format(java.util.Locale.ROOT, "%.0f", averageBacklog) + " peak " + displayedPeak,
 			"Near slot scaling: " + (maxShift() > 0
 				? tierSummary() + ", " + rescaledUp + " grown, " + rescaledDown + " shrunk, "
-					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT1_BLOCKS + " blocks, 1/4 beyond " + SHIFT2_BLOCKS + ")"
+					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT_BLOCKS[0] + " blocks, 1/4 beyond " + SHIFT_BLOCKS[1] + ", 1/8 beyond " + SHIFT_BLOCKS[2] + ")"
 				: "off (-Datlasstream.nearSlotScaling=false)"),
 			"Near committed VRAM: " + String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
 				+ " / budget " + AtlasStreamClient.getConfig().highResolutionCacheMiB() + " MiB"
