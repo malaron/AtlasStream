@@ -15,7 +15,10 @@ import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.SpriteLoader;
 import net.minecraft.client.renderer.texture.Stitcher;
 import net.minecraft.client.renderer.texture.StitcherException;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.Identifier;
+import net.minecraft.server.packs.metadata.MetadataSectionType;
+import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.util.Mth;
 
 import org.spongepowered.asm.mixin.Final;
@@ -40,6 +43,24 @@ public abstract class SpriteLoaderOverflowMixin {
 	@Shadow @Final private Identifier location;
 	@Shadow @Final @Mutable private int maxSupportedTextureSize;
 
+	@Unique private long atlasStream$loadStartNanos;
+	@Unique private long atlasStream$stitchStartNanos;
+
+	@Inject(method = "loadAndStitch", at = @At("HEAD"))
+	private void atlasStream$startLoadTiming(
+		ResourceManager manager,
+		Identifier atlasInfoLocation,
+		int maxMipmapLevels,
+		Executor executor,
+		java.util.Set<MetadataSectionType<?>> additionalMetadata,
+		CallbackInfoReturnable<java.util.concurrent.CompletableFuture<SpriteLoader.Preparations>> callback
+	) {
+		if (TextureAtlas.LOCATION_BLOCKS.equals(location)) {
+			atlasStream$loadStartNanos = System.nanoTime();
+			AtlasStream.LOGGER.info("Block atlas sprite loading started");
+		}
+	}
+
 	@Inject(method = "stitch", at = @At("HEAD"))
 	private void atlasStream$fitOversizedAtlas(
 		List<SpriteContents> sprites,
@@ -47,6 +68,14 @@ public abstract class SpriteLoaderOverflowMixin {
 		Executor executor,
 		CallbackInfoReturnable<SpriteLoader.Preparations> callback
 	) {
+		if (TextureAtlas.LOCATION_BLOCKS.equals(location)) {
+			atlasStream$stitchStartNanos = System.nanoTime();
+			AtlasStream.LOGGER.info(
+				"Block atlas loaded {} sprites in {} ms; stitching started",
+				sprites.size(),
+				(atlasStream$stitchStartNanos - atlasStream$loadStartNanos) / 1_000_000L
+			);
+		}
 		if (sprites.isEmpty() || atlasStream$fits(sprites, maxMipmapLevels, 1, maxSupportedTextureSize)) {
 			return;
 		}
@@ -82,6 +111,33 @@ public abstract class SpriteLoaderOverflowMixin {
 			limit,
 			divisor
 		);
+	}
+
+	@Inject(method = "stitch", at = @At("RETURN"))
+	private void atlasStream$finishStitchTiming(
+		List<SpriteContents> sprites,
+		int maxMipmapLevels,
+		Executor executor,
+		CallbackInfoReturnable<SpriteLoader.Preparations> callback
+	) {
+		if (!TextureAtlas.LOCATION_BLOCKS.equals(location)) {
+			return;
+		}
+		SpriteLoader.Preparations preparations = callback.getReturnValue();
+		long stitchEndNanos = System.nanoTime();
+		AtlasStream.LOGGER.info(
+			"Block atlas stitched {} sprites into {}x{} in {} ms; mip generation scheduled",
+			sprites.size(), preparations.width(), preparations.height(),
+			(stitchEndNanos - atlasStream$stitchStartNanos) / 1_000_000L
+		);
+		preparations.readyForUpload().whenComplete((unused, failure) -> {
+			long elapsedMillis = (System.nanoTime() - stitchEndNanos) / 1_000_000L;
+			if (failure == null) {
+				AtlasStream.LOGGER.info("Block atlas mip generation ready {} ms after stitching", elapsedMillis);
+			} else {
+				AtlasStream.LOGGER.error("Block atlas mip generation failed {} ms after stitching", elapsedMillis, failure);
+			}
+		});
 	}
 
 	@Unique
