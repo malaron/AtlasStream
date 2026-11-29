@@ -138,6 +138,17 @@ public final class NearAtlas implements AutoCloseable {
 	private final java.util.Map<TextureAtlasSprite, Long> lastNeeded = new java.util.HashMap<>();
 	private final java.util.Map<TextureAtlasSprite, long[]> pagesBySprite = new java.util.HashMap<>();
 	private final java.util.Map<Long, Integer> pageRefs = new java.util.HashMap<>();
+	// Experimental: far near-atlas sprites keep only their coarser mip levels committed; the shaders and remap are unchanged.
+	private static final boolean MIP_TIERING = Boolean.getBoolean("atlasstream.nearMipTiering");
+	private static final double MIP0_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "12"));
+	private static final double MIP1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "20"));
+	private static final double TIER_HYSTERESIS_BLOCKS = 6.0;
+	private static final int MAX_PROMOTION_UPLOADS_PER_TICK = 2;
+	// Finest committed mip level of resident sprites; absent means every level (0).
+	private final java.util.Map<TextureAtlasSprite, Integer> baseLevels = new java.util.HashMap<>();
+	private final java.util.Map<TextureAtlasSprite, Promotion> promotions = new java.util.HashMap<>();
+	private int promotedSprites;
+	private int demotedSprites;
 	private volatile Set<TextureAtlasSprite> activeSprites = Set.of();
 	private volatile double nearReach = -1.0;
 	private volatile double cameraX;
@@ -798,6 +809,137 @@ public final class NearAtlas implements AutoCloseable {
 			retryIncoming.addAll(retries);
 		}
 		freedSlots = 0;
+		retier();
+	}
+
+	private static List<LevelData> fromLevel(List<LevelData> levels, int base) {
+		return levels.stream().filter(data -> data.level >= base).toList();
+	}
+
+	private static List<LevelData> levelRange(List<LevelData> levels, int from, int below) {
+		return levels.stream().filter(data -> data.level >= from && data.level < below).toList();
+	}
+
+	private int baseLevelFor(TextureAtlasSprite sprite, double distance, int current, boolean resident) {
+		if (sprite.contents().isAnimated()) {
+			return 0;
+		}
+		int maxBase = Math.max(0, mipLevels - 1);
+		int wanted = distance < MIP0_BLOCKS ? 0 : distance < MIP1_BLOCKS ? 1 : 2;
+		if (resident && wanted > current) {
+			int held = distance < MIP0_BLOCKS + TIER_HYSTERESIS_BLOCKS ? 0
+				: distance < MIP1_BLOCKS + TIER_HYSTERESIS_BLOCKS ? 1 : 2;
+			wanted = Math.max(current, held);
+		}
+		return Math.min(maxBase, wanted);
+	}
+
+	private int initialBaseLevel(TextureAtlasSprite sprite) {
+		Double distance = spriteDistance.get(sprite);
+		if (!MIP_TIERING || distance == null || preferredSprites.contains(sprite)) {
+			return 0;
+		}
+		return baseLevelFor(sprite, distance, 0, false);
+	}
+
+	// Render thread only. Drops fine levels of sprites that moved away and starts loading them for sprites coming close.
+	private void retier() {
+		if (!MIP_TIERING || !compact || closed || failed) {
+			return;
+		}
+		Set<Long> released = new java.util.HashSet<>();
+		for (TextureAtlasSprite sprite : resident.keySet()) {
+			Double distance = spriteDistance.get(sprite);
+			if (distance == null || promotions.containsKey(sprite)) {
+				continue;
+			}
+			int current = baseLevels.getOrDefault(sprite, 0);
+			int wanted = preferredSprites.contains(sprite) ? 0 : baseLevelFor(sprite, distance, current, true);
+			if (wanted > current) {
+				demote(sprite, wanted, released);
+			} else if (wanted < current) {
+				promote(sprite, current, wanted);
+			}
+		}
+		if (released.isEmpty()) {
+			return;
+		}
+		int previousBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+		try {
+			uncommitReleased(released);
+			checkGl("releasing sparse mip levels");
+		} catch (IllegalStateException exception) {
+			AtlasStream.LOGGER.error("Could not release near mip levels", exception);
+			failed = true;
+		} finally {
+			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
+		}
+	}
+
+	private void demote(TextureAtlasSprite sprite, int wanted, Set<Long> released) {
+		long[] pages = pagesBySprite.get(sprite);
+		if (pages == null) {
+			return;
+		}
+		long[] drop = java.util.Arrays.stream(pages).filter(key -> (key >>> 48) < wanted).toArray();
+		pagesBySprite.put(sprite, java.util.Arrays.stream(pages).filter(key -> (key >>> 48) >= wanted).toArray());
+		for (long key : SparsePageRuns.releaseReferences(pageRefs, drop)) {
+			released.add(key);
+		}
+		baseLevels.put(sprite, wanted);
+		demotedSprites++;
+	}
+
+	private void promote(TextureAtlasSprite sprite, int current, int wanted) {
+		Geometry geometry = resident.get(sprite);
+		promotions.put(sprite, new Promotion(current, wanted, executor.submit(() -> List.of(
+			levelRange(albedoLevels(sprite, geometry, 0), wanted, current),
+			levelRange(pbrLevels(sprite.contents().name(), "_n", DEFAULT_NORMAL, IrisPbrAtlasReducer::averageNormal, geometry), wanted, current),
+			levelRange(pbrLevels(sprite.contents().name(), "_s", DEFAULT_SPECULAR, IrisPbrAtlasReducer::averageSpecular, geometry), wanted, current)
+		))));
+	}
+
+	private void flushPromotions() {
+		int uploads = 0;
+		Iterator<java.util.Map.Entry<TextureAtlasSprite, Promotion>> iterator = promotions.entrySet().iterator();
+		while (iterator.hasNext() && uploads < MAX_PROMOTION_UPLOADS_PER_TICK) {
+			java.util.Map.Entry<TextureAtlasSprite, Promotion> entry = iterator.next();
+			Promotion promotion = entry.getValue();
+			if (!promotion.levels.isDone()) {
+				continue;
+			}
+			iterator.remove();
+			TextureAtlasSprite sprite = entry.getKey();
+			if (!resident.containsKey(sprite) || baseLevels.getOrDefault(sprite, 0) != promotion.fromBase) {
+				continue;
+			}
+			try {
+				List<List<LevelData>> data = promotion.levels.get();
+				long[] added = pageKeys(data.get(0));
+				write(albedo, data.get(0));
+				write(normal, data.get(1));
+				write(specular, data.get(2));
+				long[] existing = pagesBySprite.getOrDefault(sprite, new long[0]);
+				long[] merged = java.util.Arrays.copyOf(existing, existing.length + added.length);
+				System.arraycopy(added, 0, merged, existing.length, added.length);
+				pagesBySprite.put(sprite, merged);
+				for (long key : added) {
+					pageRefs.merge(key, 1, Integer::sum);
+				}
+				if (promotion.toBase == 0) {
+					baseLevels.remove(sprite);
+				} else {
+					baseLevels.put(sprite, promotion.toBase);
+				}
+				promotedSprites++;
+				uploads++;
+			} catch (java.util.concurrent.ExecutionException | InterruptedException | RuntimeException exception) {
+				AtlasStream.LOGGER.error("Could not promote near sprite {}", sprite.contents().name(), exception);
+				if (exception instanceof IllegalStateException) {
+					failed = true;
+				}
+			}
+		}
 	}
 
 	private double distanceOf(TextureAtlasSprite sprite) {
@@ -972,6 +1114,11 @@ public final class NearAtlas implements AutoCloseable {
 			prepared.levels.cancel(false);
 		}
 		lastNeeded.remove(sprite);
+		baseLevels.remove(sprite);
+		Promotion promotion = promotions.remove(sprite);
+		if (promotion != null) {
+			promotion.levels.cancel(false);
+		}
 		requested.remove(sprite);
 		residentSprites--;
 		evictedSprites++;
@@ -1118,6 +1265,7 @@ public final class NearAtlas implements AutoCloseable {
 			}
 		}
 		flushAnimations();
+		flushPromotions();
 		if (!warm) {
 			long age = System.nanoTime() - createdNanos;
 			boolean drained = incoming.isEmpty() && compactPending.isEmpty() && retryIncoming.isEmpty()
@@ -1268,6 +1416,18 @@ public final class NearAtlas implements AutoCloseable {
 		return out.length() == 0 ? "none" : out.toString();
 	}
 
+	private String tierSummary() {
+		int[] counts = new int[Math.max(1, mipLevels)];
+		for (TextureAtlasSprite sprite : resident.keySet()) {
+			counts[Math.min(counts.length - 1, baseLevels.getOrDefault(sprite, 0))]++;
+		}
+		StringBuilder out = new StringBuilder("base level counts");
+		for (int level = 0; level < counts.length; level++) {
+			out.append(level == 0 ? " " : "/").append(counts[level]);
+		}
+		return out.toString();
+	}
+
 	public List<String> debugLines() {
 		long bytes = committedBytes();
 		return List.of(
@@ -1277,6 +1437,10 @@ public final class NearAtlas implements AutoCloseable {
 				+ " pending, " + evictedSprites + " evicted, " + failedSprites + " failed, " + waitingForSlot.size() + " waiting for a slot, " + overflowCount + " slot overflows",
 			"Near animation: " + activeSprites.size() + " sprites active, " + uploadsPerSecond + " uploads/s, backlog avg "
 				+ String.format(java.util.Locale.ROOT, "%.0f", averageBacklog) + " peak " + displayedPeak,
+			"Near mip tiering: " + (MIP_TIERING
+				? tierSummary() + ", " + promotedSprites + " promotions, " + demotedSprites + " demotions, "
+					+ promotions.size() + " loading (mip0 < " + MIP0_BLOCKS + " blocks, mip1 < " + MIP1_BLOCKS + ")"
+				: "off (-Datlasstream.nearMipTiering=true)"),
 			"Near committed VRAM: " + String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
 				+ " / budget " + AtlasStreamClient.getConfig().highResolutionCacheMiB() + " MiB"
 				+ (failed ? " (disabled after an error)" : "")
@@ -1484,12 +1648,13 @@ public final class NearAtlas implements AutoCloseable {
 			return;
 		}
 		try {
-			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
+			int base = initialBaseLevel(sprite);
+			List<LevelData> albedoLevels = fromLevel(albedoLevels(sprite, geometry, 0), base);
 			Future<List<List<LevelData>>> pbr = executor.submit(() -> List.of(
-				pbrLevels(sprite.contents().name(), "_n", DEFAULT_NORMAL, IrisPbrAtlasReducer::averageNormal, geometry),
-				pbrLevels(sprite.contents().name(), "_s", DEFAULT_SPECULAR, IrisPbrAtlasReducer::averageSpecular, geometry)
+				fromLevel(pbrLevels(sprite.contents().name(), "_n", DEFAULT_NORMAL, IrisPbrAtlasReducer::averageNormal, geometry), base),
+				fromLevel(pbrLevels(sprite.contents().name(), "_s", DEFAULT_SPECULAR, IrisPbrAtlasReducer::averageSpecular, geometry), base)
 			));
-			jobs.add(new Job(sprite, geometry, albedoLevels, pbr));
+			jobs.add(new Job(sprite, geometry, base, albedoLevels, pbr));
 		} catch (RuntimeException exception) {
 			freeSlot(geometry);
 			failedSprites++;
@@ -1510,6 +1675,9 @@ public final class NearAtlas implements AutoCloseable {
 			pagesBySprite.put(job.sprite, pageKeys);
 			for (long key : pagesBySprite.get(job.sprite)) {
 				pageRefs.merge(key, 1, Integer::sum);
+			}
+			if (job.baseLevel > 0) {
+				baseLevels.put(job.sprite, job.baseLevel);
 			}
 			lastNeeded.put(job.sprite, System.nanoTime());
 			residentSprites++;
@@ -1858,6 +2026,13 @@ public final class NearAtlas implements AutoCloseable {
 	private record LevelData(int level, int x, int y, int width, int height, int[] argb) {
 	}
 
-	private record Job(TextureAtlasSprite sprite, Geometry geometry, List<LevelData> albedo, Future<List<List<LevelData>>> pbr) {
+	private record Job(
+		TextureAtlasSprite sprite, Geometry geometry, int baseLevel, List<LevelData> albedo,
+		Future<List<List<LevelData>>> pbr
+	) {
+	}
+
+	// Finer mip levels (below the sprite's resident base level) being prepared for a sprite that came close.
+	private record Promotion(int fromBase, int toBase, Future<List<List<LevelData>>> levels) {
 	}
 }
