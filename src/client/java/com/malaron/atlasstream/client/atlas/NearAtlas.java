@@ -153,6 +153,13 @@ public final class NearAtlas implements AutoCloseable {
 	private static final boolean SHRINK_MOVES = !"false".equals(System.getProperty("atlasstream.nearShrinkMove"));
 	private static final int MAX_RESCALES_IN_FLIGHT = 6;
 	private static final int MIN_SHIFTED_SIDE = 64;
+	private static final double BUDGET_GPU_FRACTION = Double.parseDouble(System.getProperty("atlasstream.vramBudgetFraction", "0.25"));
+	private static final double MIN_PRESSURE_SCALE = 0.3;
+	private static final long PRESSURE_ADJUST_NANOS = 500_000_000L;
+	// Dedicated GPU memory in bytes where the driver reports it (NVIDIA), else -1.
+	private static final long GPU_MEMORY_BYTES = detectGpuMemoryBytes();
+	private double pressureScale = 1.0;
+	private long lastPressureAdjust;
 	private final java.util.Set<TextureAtlasSprite> rescaling = new java.util.HashSet<>();
 	private int rescaledUp;
 	private int rescaledDown;
@@ -802,6 +809,7 @@ public final class NearAtlas implements AutoCloseable {
 				LodPerformanceStats.recordNearPressure(System.nanoTime() - start, evictedSprites - beforeEvictions);
 			}
 		}
+		adjustPressure(config, now);
 		evictUnneeded(needed, config, radius <= 0.0, now);
 		// Simulate reservations so each retry has enough free space before it is queued.
 		if (!waitingForSlot.isEmpty() && !freeSlots.isEmpty()) {
@@ -857,12 +865,51 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	// Number of shift thresholds the distance has passed, with the thresholds moved by `offset` blocks.
-	private static int shiftAt(double distance, double offset) {
+	// Under VRAM pressure the thresholds shrink, so sprites drop to smaller slots sooner.
+	private int shiftAt(double distance, double offset) {
 		int shift = 0;
-		while (shift < SHIFT_BLOCKS.length && distance >= SHIFT_BLOCKS[shift] - offset) {
+		while (shift < SHIFT_BLOCKS.length && distance >= SHIFT_BLOCKS[shift] * pressureScale - offset) {
 			shift++;
 		}
 		return shift;
+	}
+
+	private static long detectGpuMemoryBytes() {
+		long override = Long.getLong("atlasstream.vramMiB", -1L);
+		if (override > 0) {
+			return override * 1024L * 1024L;
+		}
+		try {
+			if (GL.getCapabilities().GL_NVX_gpu_memory_info) {
+				// GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, in KiB.
+				return GL11.glGetInteger(0x9047) * 1024L;
+			}
+		} catch (RuntimeException exception) {
+			// No current GL context or capabilities: treat the memory as unknown.
+		}
+		return -1L;
+	}
+
+	// Budget for committed near-atlas memory: the configured limit, capped to a share of the GPU's dedicated memory.
+	private long effectiveBudgetBytes(LodConfig config) {
+		long budget = config.highResolutionCacheMiB() * 1024L * 1024L;
+		long gpu = GPU_MEMORY_BYTES;
+		return gpu > 0 ? Math.min(budget, (long) (gpu * BUDGET_GPU_FRACTION)) : budget;
+	}
+
+	// Tightens the distance thresholds while committed memory is over budget and relaxes them once it is well under.
+	private void adjustPressure(LodConfig config, long now) {
+		if (now - lastPressureAdjust < PRESSURE_ADJUST_NANOS) {
+			return;
+		}
+		lastPressureAdjust = now;
+		long budget = effectiveBudgetBytes(config);
+		long committed = committedBytes();
+		if (committed > budget) {
+			pressureScale = Math.max(MIN_PRESSURE_SCALE, pressureScale * 0.92);
+		} else if (committed < budget * 0.85) {
+			pressureScale = Math.min(1.0, pressureScale * 1.04);
+		}
 	}
 
 	private int initialShift(TextureAtlasSprite sprite) {
@@ -1077,7 +1124,7 @@ public final class NearAtlas implements AutoCloseable {
 	// Frees sprites nothing has needed for a while. Normally only when over the cache budget; with the near
 	// distance off there is no use for the atlas, so everything is released.
 	private void evictUnneeded(Set<TextureAtlasSprite> needed, LodConfig config, boolean off, long now) {
-		long budget = config.highResolutionCacheMiB() * 1024L * 1024L;
+		long budget = effectiveBudgetBytes(config);
 		long committed = committedBytes();
 		if (!off && committed <= budget) {
 			return;
@@ -1523,7 +1570,9 @@ public final class NearAtlas implements AutoCloseable {
 					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT_BLOCKS[0] + " blocks, 1/4 beyond " + SHIFT_BLOCKS[1] + ", 1/8 beyond " + SHIFT_BLOCKS[2] + ")"
 				: "off (-Datlasstream.nearSlotScaling=false)"),
 			"Near committed VRAM: " + String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
-				+ " / budget " + AtlasStreamClient.getConfig().highResolutionCacheMiB() + " MiB"
+				+ " / budget " + effectiveBudgetBytes(AtlasStreamClient.getConfig()) / (1024 * 1024) + " MiB (GPU "
+				+ (GPU_MEMORY_BYTES > 0 ? GPU_MEMORY_BYTES / (1024 * 1024) + " MiB" : "unknown") + ", thresholds x"
+				+ String.format(java.util.Locale.ROOT, "%.2f", pressureScale) + ")"
 				+ (failed ? " (disabled after an error)" : "")
 		);
 	}
