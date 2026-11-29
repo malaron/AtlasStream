@@ -1436,8 +1436,38 @@ public final class NearAtlas implements AutoCloseable {
 
 	public List<String> debugLines() {
 		List<String> lines = new ArrayList<>(baseDebugLines());
+		lines.add(fullSizeSummary());
 		lines.addAll(mipBrightnessLines());
 		return lines;
+	}
+
+	// Which sprites still hold full-size large slots: preferred ones, or bucketed by distance in blocks.
+	private String fullSizeSummary() {
+		int preferred = 0;
+		int unknown = 0;
+		int[] buckets = new int[6];
+		double[] limits = {4, 8, 14, 28, 56};
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			Geometry g = entry.getValue();
+			if (g.shift != 0 || Math.min(g.slotW, g.slotH) < 512) {
+				continue;
+			}
+			TextureAtlasSprite sprite = entry.getKey();
+			Double distance = spriteDistance.get(sprite);
+			if (preferredSprites.contains(sprite)) {
+				preferred++;
+			} else if (distance == null) {
+				unknown++;
+			} else {
+				int bucket = 0;
+				while (bucket < limits.length && distance >= limits[bucket]) {
+					bucket++;
+				}
+				buckets[bucket]++;
+			}
+		}
+		return "Near full-size large slots: " + preferred + " preferred, " + unknown + " without distance; by blocks <4/<8/<14/<28/<56/more "
+			+ buckets[0] + "/" + buckets[1] + "/" + buckets[2] + "/" + buckets[3] + "/" + buckets[4] + "/" + buckets[5];
 	}
 
 	// Average brightness of each stored mip level for resident sprites matching -Datlasstream.mipProbe.
