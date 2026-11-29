@@ -1115,6 +1115,7 @@ public final class AtlasRuntimeState {
 			Integer.numberOfTrailingZeros(VIRTUAL_TILE_SIZE) + 1,
 			virtualTextureGpuPageTable.layout().mipLevelCount()
 		);
+		boolean irisPack = SodiumTerrainIntegration.isIrisShaderPackInUse();
 		while (loadingTiles.size() < MAX_TILES_LOADING) {
 			var request = pendingVirtualTextureTiles.pollRequest();
 			if (request == null) {
@@ -1126,6 +1127,11 @@ public final class AtlasRuntimeState {
 				continue;
 			}
 			AnimatedTile snapshot = snapshotAnimatedTile(builder, key);
+			// Iris shaders sample these tiles directly and animated tiles are not refreshed for them, so tiles with
+			// animated sprites stay out and those sprites keep reading the animated atlas.
+			if (irisPack && !snapshot.names().isEmpty()) {
+				continue;
+			}
 			loadingTiles.put(key, new PreparedTile(snapshot, animatedTileExecutor.submit(
 				() -> {
 					NativeTileBundle images = buildTileBundle(key, cacheMipLevels);
