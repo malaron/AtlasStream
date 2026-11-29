@@ -323,6 +323,13 @@ public final class LodCommands {
 			source.sendFeedback(Component.literal(line));
 			AtlasStream.LOGGER.info("{}", line);
 		}
+		NearAtlas near = AtlasRuntimeState.activeNearAtlas();
+		if (near != null) {
+			for (String line : near.debugLines()) {
+				source.sendFeedback(Component.literal(line));
+				AtlasStream.LOGGER.info("{}", line);
+			}
+		}
 		return 1;
 	}
 
