@@ -125,6 +125,14 @@ other atlases retain vanilla behavior. This is off by default. Compare
 allocation and loading peaks, then verify animations, interpolation, reloads
 and shader switching in game before enabling it by default.
 
+With the experiment enabled, the development run reported the same 44 states
+and zero frame textures; animations mostly looked normal. With the option
+removed, a subsequent run again reported 373 textures and 371 MiB. The user
+observed bright edges around campfire smoke with Kappa both with and without
+the option, but not with Photon. This points away from the animation
+experiment, though it does not rule out an existing AtlasStream interaction
+with Kappa. Actual GPU-wide savings and reload behavior remain unmeasured.
+
 ## 1. Establish comparable baselines
 
 1. Record the build and game/mod versions, GPU and driver, physical system
