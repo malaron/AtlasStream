@@ -143,8 +143,8 @@ public final class NearAtlas implements AutoCloseable {
 	// On by default; nearMipTiering is the older name of the same switch.
 	private static final boolean SLOT_SCALING = Boolean.parseBoolean(System.getProperty(
 		"atlasstream.nearSlotScaling", System.getProperty("atlasstream.nearMipTiering", "true")));
-	private static final double SHIFT1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "12"));
-	private static final double SHIFT2_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "20"));
+	private static final double SHIFT1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "8"));
+	private static final double SHIFT2_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "14"));
 	private static final double SHIFT_HYSTERESIS_BLOCKS = 6.0;
 	private static final int MAX_SHIFT_LIMIT = Integer.getInteger("atlasstream.nearMaxShift", 2);
 	private static final boolean SHRINK_MOVES = !"false".equals(System.getProperty("atlasstream.nearShrinkMove"));

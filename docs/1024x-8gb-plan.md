@@ -199,7 +199,7 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
   24576 with tiering ran at 20 FPS (265 large slots, still full). Keep 16384.
 - Slot scaling (replaces mip tiering, on by default; `-Datlasstream.nearSlotScaling=false`
   turns it off, `nearMipTiering` is accepted as the old name): far sprites take a
-  1/2 (beyond 12 blocks) or 1/4 (beyond 20) size slot with their own mip chain, and
+  1/2 (beyond 8 blocks) or 1/4 (beyond 14) size slot with their own mip chain, and
   the remap entry carries the shift. `-Datlasstream.nearMaxShift=0|1|2` caps it.
 - Bugs found in testing: shrinking in place also freed the whole old slot, so other
   sprites overwrote live ones (wrong textures, flashing); moves never freed the old
@@ -208,7 +208,13 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
 - Result at maxShift 2: 1452 resident (was 1376), 4 waiting (was 23), overflows
   199 (was 971), near committed 2.16 GiB (2.56 GiB before the fixes), no rescale
   errors. maxShift 1 filled the atlas (17 waiting). Not yet measured: FPS.
+- Thresholds lowered from 12/20 to 8/14 blocks (default): near committed 2803 to
+  2283 MiB in the same spot, no visible blur or shimmer. One block got slightly
+  lighter at a transition (not yet investigated).
 - The blurry poplar blocks were a low-resolution texture in the pack, as intended.
+- Pinned: far normal/specular could use a default instead of stored detail (about
+  500-600 MiB), but all three layers share one remapped UV, so it needs a shader
+  change and alters PBR at range.
 
 ## 1. Establish comparable baselines
 
