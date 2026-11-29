@@ -197,9 +197,18 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
   evictions in 30 s, 1.0 s hitch).
 - Larger atlases do not help: 32768 filled up and spilled to system RAM, and
   24576 with tiering ran at 20 FPS (265 large slots, still full). Keep 16384.
-- Next: far sprites take a 1/2 or 1/4 size slot (own mip chain, shift in the
-  remap entry) instead of a full 1088x1088 slot, so many more sprites fit.
-  Same `-Datlasstream.nearMipTiering=true` switch; it replaces the mip tiering.
+- Slot scaling (replaces mip tiering, on by default; `-Datlasstream.nearSlotScaling=false`
+  turns it off, `nearMipTiering` is accepted as the old name): far sprites take a
+  1/2 (beyond 12 blocks) or 1/4 (beyond 20) size slot with their own mip chain, and
+  the remap entry carries the shift. `-Datlasstream.nearMaxShift=0|1|2` caps it.
+- Bugs found in testing: shrinking in place also freed the whole old slot, so other
+  sprites overwrote live ones (wrong textures, flashing); moves never freed the old
+  slot. Fragmentation kept whole 1088 slots from returning until a shrinking sprite
+  moved to a small free slot instead of shrinking in place.
+- Result at maxShift 2: 1452 resident (was 1376), 4 waiting (was 23), overflows
+  199 (was 971), near committed 2.16 GiB (2.56 GiB before the fixes), no rescale
+  errors. maxShift 1 filled the atlas (17 waiting). Not yet measured: FPS.
+- Open: a block with no pack texture (poplar) looks blurry rather than low-res.
 
 ## 1. Establish comparable baselines
 

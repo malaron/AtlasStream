@@ -140,7 +140,9 @@ public final class NearAtlas implements AutoCloseable {
 	private final java.util.Map<Long, Integer> pageRefs = new java.util.HashMap<>();
 	// Experimental: far near-atlas sprites live in slots holding a 2^shift downscaled copy (with its own mip chain),
 	// so they take 1/4 or 1/16 of the slot area. The remap texture carries the shift to the shaders.
-	private static final boolean SLOT_SCALING = Boolean.getBoolean("atlasstream.nearMipTiering");
+	// On by default; nearMipTiering is the older name of the same switch.
+	private static final boolean SLOT_SCALING = Boolean.parseBoolean(System.getProperty(
+		"atlasstream.nearSlotScaling", System.getProperty("atlasstream.nearMipTiering", "true")));
 	private static final double SHIFT1_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "12"));
 	private static final double SHIFT2_BLOCKS = Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "20"));
 	private static final double SHIFT_HYSTERESIS_BLOCKS = 6.0;
@@ -1429,7 +1431,7 @@ public final class NearAtlas implements AutoCloseable {
 			"Near slot scaling: " + (maxShift() > 0
 				? tierSummary() + ", " + rescaledUp + " grown, " + rescaledDown + " shrunk, "
 					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT1_BLOCKS + " blocks, 1/4 beyond " + SHIFT2_BLOCKS + ")"
-				: "off (-Datlasstream.nearMipTiering=true)"),
+				: "off (-Datlasstream.nearSlotScaling=false)"),
 			"Near committed VRAM: " + String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
 				+ " / budget " + AtlasStreamClient.getConfig().highResolutionCacheMiB() + " MiB"
 				+ (failed ? " (disabled after an error)" : "")
