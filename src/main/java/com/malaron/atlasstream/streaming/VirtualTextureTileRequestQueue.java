@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.TreeMap;
 
 public final class VirtualTextureTileRequestQueue {
+	private final Map<VirtualTextureTileKey, Long> requestEpochs = new HashMap<>();
+	private long epoch;
 	private final int maximumSize;
 	private final TreeMap<RequestPriority, ArrayDeque<VirtualTextureTileKey>> requestsByPriority =
 		new TreeMap<>(Comparator.comparingDouble(RequestPriority::distanceSquared)
@@ -31,7 +33,10 @@ public final class VirtualTextureTileRequestQueue {
 		RequestPriority priority = new RequestPriority(key.mipLevel(), distanceSquared);
 		RequestPriority existingPriority = uniqueRequests.get(key);
 		if (existingPriority != null) {
-			if (compare(priority, existingPriority) >= 0) {
+			// A request from before the last epoch was queued from an earlier camera position, so any new distance
+			// replaces it. Within an epoch the nearest sighting wins.
+			boolean stale = requestEpochs.getOrDefault(key, epoch) < epoch;
+			if (!stale && compare(priority, existingPriority) >= 0) {
 				return false;
 			}
 			remove(key, existingPriority);
@@ -44,13 +49,20 @@ public final class VirtualTextureTileRequestQueue {
 			}
 			VirtualTextureTileKey evicted = lowestPriority.getValue().removeLast();
 			uniqueRequests.remove(evicted);
+			requestEpochs.remove(evicted);
 			if (lowestPriority.getValue().isEmpty()) {
 				requestsByPriority.remove(lowestPriority.getKey());
 			}
 		}
 		requestsByPriority.computeIfAbsent(priority, ignored -> new ArrayDeque<>()).addLast(key);
 		uniqueRequests.put(key, priority);
+		requestEpochs.put(key, epoch);
 		return true;
+	}
+
+	// Distances queued before this call may describe where the camera used to be.
+	public void nextEpoch() {
+		epoch++;
 	}
 
 	public VirtualTextureTileKey poll() {
@@ -66,6 +78,7 @@ public final class VirtualTextureTileRequestQueue {
 		}
 		VirtualTextureTileKey key = highestPriority.getValue().removeFirst();
 		uniqueRequests.remove(key);
+		requestEpochs.remove(key);
 		if (highestPriority.getValue().isEmpty()) {
 			requestsByPriority.remove(highestPriority.getKey());
 		}
@@ -86,6 +99,7 @@ public final class VirtualTextureTileRequestQueue {
 	public void clear() {
 		requestsByPriority.clear();
 		uniqueRequests.clear();
+		requestEpochs.clear();
 	}
 
 	private void remove(VirtualTextureTileKey key, RequestPriority priority) {
@@ -97,6 +111,7 @@ public final class VirtualTextureTileRequestQueue {
 			requestsByPriority.remove(priority);
 		}
 		uniqueRequests.remove(key);
+		requestEpochs.remove(key);
 	}
 
 	private static int compare(RequestPriority left, RequestPriority right) {

@@ -102,6 +102,20 @@ class VirtualTextureTileRequestQueueTest {
 		assertEquals(new VirtualTextureTileRequestQueue.Request(key, 25), queue.pollRequest());
 	}
 
+	@Test
+	void requestFromAnEarlierEpochIsReprioritizedToTheCurrentDistance() {
+		var queue = new VirtualTextureTileRequestQueue(2);
+		var left = key(0, 0);
+		var other = key(0, 1);
+		queue.offer(left, 25);
+		queue.offer(other, 100);
+		queue.nextEpoch();
+
+		assertTrue(queue.offer(left, 900));
+		assertEquals(other, queue.poll());
+		assertEquals(new VirtualTextureTileRequestQueue.Request(left, 900), queue.pollRequest());
+	}
+
 	private static VirtualTextureTileKey key(int mipLevel, int tileX) {
 		return new VirtualTextureTileKey(1, mipLevel, tileX, 0);
 	}

@@ -1428,6 +1428,7 @@ public final class AtlasRuntimeState {
 		if (++streamRerequestCounter >= STREAM_REREQUEST_REFRESHES) {
 			streamRerequestCounter = 0;
 			virtualTextureGpuCache.nextDemandEpoch();
+			pendingVirtualTextureTiles.nextEpoch();
 			requestedStreamSections.clear();
 		}
 		if (streamGeneration != generation) {
