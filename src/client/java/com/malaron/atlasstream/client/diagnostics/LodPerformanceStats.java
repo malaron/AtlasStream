@@ -51,6 +51,10 @@ public final class LodPerformanceStats {
 	private static long tileQueued;
 	private static long tileBuilt;
 	private static long tileUploaded;
+	private static long tileUploadNanos;
+	private static long tileUploadTicks;
+	private static long tileUploadBudgetTicks;
+	private static long tileUploadWaiting;
 	private static final List<Long> FRAME_NANOS = new ArrayList<>();
 	private static final List<SlowFrame> SLOW_FRAMES = new ArrayList<>();
 	private static final long SLOW_FRAME_THRESHOLD_NANOS = 50_000_000L;
@@ -108,7 +112,10 @@ public final class LodPerformanceStats {
 		tileQueued = 0;
 		tileBuilt = 0;
 		tileUploaded = 0;
-		FRAME_NANOS.clear();
+		tileUploadNanos = 0;
+		tileUploadTicks = 0;
+		tileUploadBudgetTicks = 0;
+		tileUploadWaiting = 0;
 		SLOW_FRAMES.clear();
 		slowFrameCount = 0;
 		sampleStartNanos = System.nanoTime();
@@ -364,6 +371,17 @@ public final class LodPerformanceStats {
 		}
 	}
 
+	public static synchronized void recordTileUploadTick(long nanos, boolean budgetLimited, int waiting) {
+		if (recording) {
+			tileUploadNanos += nanos;
+			tileUploadTicks++;
+			if (budgetLimited) {
+				tileUploadBudgetTicks++;
+			}
+			tileUploadWaiting += waiting;
+		}
+	}
+
 	public static synchronized List<String> stopAndFormat() {
 		if (!recording) {
 			return List.of();
@@ -391,6 +409,12 @@ public final class LodPerformanceStats {
 			tileRequested, tileResident, tileLoading, tileAdmissionBlocked, tileNearAdmissionBlocked,
 			Double.isFinite(tileNearestBlockedDistance) ? tileNearestBlockedDistance : -1.0, tileQueueRejected,
 			tileQueued, tileBuilt, tileUploaded
+		));
+		lines.add(String.format(
+			Locale.ROOT,
+			"Virtual tile upload: %.1f ms over %d ticks, %d ticks hit the time budget, avg %.1f finished tiles waiting",
+			toMilliseconds(tileUploadNanos), tileUploadTicks, tileUploadBudgetTicks,
+			tileUploadTicks == 0 ? 0.0 : tileUploadWaiting / (double) tileUploadTicks
 		));
 		for (SectionLod lod : SectionLod.values()) {
 			Metrics metrics = METRICS.get(lod);

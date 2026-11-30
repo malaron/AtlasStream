@@ -1222,10 +1222,12 @@ public final class AtlasRuntimeState {
 	private static void uploadLoadedTiles(VirtualTextureGpuCache cache) {
 		long start = System.nanoTime();
 		int uploads = 0;
+		boolean budgetLimited = false;
 		java.util.Iterator<java.util.Map.Entry<VirtualTextureTileKey, PreparedTile>> iterator =
 			loadingTiles.entrySet().iterator();
 		while (iterator.hasNext() && uploads < MAX_TILE_UPLOADS_PER_FRAME_TICK) {
 			if (uploads > 0 && System.nanoTime() - start >= MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK) {
+				budgetLimited = true;
 				break;
 			}
 			java.util.Map.Entry<VirtualTextureTileKey, PreparedTile> entry = iterator.next();
@@ -1255,6 +1257,17 @@ public final class AtlasRuntimeState {
 					images.close();
 				}
 			}
+		}
+		if (LodPerformanceStats.isRecording()) {
+			int waiting = 0;
+			for (PreparedTile prepared : loadingTiles.values()) {
+				if (prepared.images().isDone()) {
+					waiting++;
+				}
+			}
+			LodPerformanceStats.recordTileUploadTick(
+				System.nanoTime() - start, budgetLimited || uploads >= MAX_TILE_UPLOADS_PER_FRAME_TICK, waiting
+			);
 		}
 	}
 
