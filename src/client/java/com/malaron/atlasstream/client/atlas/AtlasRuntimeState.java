@@ -75,7 +75,7 @@ public final class AtlasRuntimeState {
 	private static int animatedTileFailuresLogged;
 	private static final int MAX_TILE_KEYS_PER_TICK = 512;
 	private static final int MAX_TILE_UPLOADS_PER_TICK = 4;
-	private static final long MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK = 4_000_000L;
+	private static final long MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK = 5_000_000L;
 	private static final AtomicBoolean BUILDING = new AtomicBoolean();
 	private static final AtomicLong BUILD_SERIAL = new AtomicLong();
 	private static volatile long activeBuildSerial;
@@ -1113,8 +1113,8 @@ public final class AtlasRuntimeState {
 
 	private static final java.util.LinkedHashMap<VirtualTextureTileKey, PreparedTile> loadingTiles =
 		new java.util.LinkedHashMap<>();
-	private static final int MAX_TILES_LOADING = 64;
-	private static final int MAX_TILE_UPLOADS_PER_FRAME_TICK = 32;
+	private static final int MAX_TILES_LOADING = 192;
+	private static final int MAX_TILE_UPLOADS_PER_FRAME_TICK = 128;
 
 	// New tiles are built on worker threads in distance order; the render thread only writes finished ones.
 	private static void submitPendingTiles(VirtualTextureGpuCache cache, VirtualTextureTileBuilder builder) {
