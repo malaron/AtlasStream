@@ -1102,7 +1102,8 @@ public final class AtlasRuntimeState {
 	private static final int MAX_ANIMATED_TILE_UPLOADS_PER_TICK = 48;
 	private static final long MAX_ANIMATED_TILE_UPDATE_NANOS = 3_000_000L;
 	private static final java.util.concurrent.ExecutorService animatedTileExecutor =
-		java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+		java.util.concurrent.Executors.newFixedThreadPool(
+			Math.max(4, Math.min(8, Runtime.getRuntime().availableProcessors() / 2)), runnable -> {
 			Thread thread = new Thread(runnable, "AtlasStream animated tiles");
 			thread.setDaemon(true);
 			return thread;
