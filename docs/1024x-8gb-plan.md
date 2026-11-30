@@ -238,7 +238,8 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
   (2048 MiB budget, what an 8 GiB NVIDIA card would auto-detect), the same fly-out
   gave near committed 1759 MiB (86% of budget, thresholds settled at x0.63), 1266
   resident sprites, 0 waiting, 5 overflows. So the default budget holds without
-  sitting at the x0.30 floor. javaw for this run was not recorded.
+  sitting at the x0.30 floor. javaw for this run was 6.1 GiB dedicated (10.3 GiB
+  whole machine), about 60 FPS standing still.
 - Shadow pass on the low atlas (`-Datlasstream.shadowLowAtlas=true`, off by default,
   experimental): 46.2 to 47.4 FPS, avg 16.81 to 16.33 ms, within noise. Not
   enabled. Both runs had a large one-off frame spike (1.6 s and 0.95 s), cause
