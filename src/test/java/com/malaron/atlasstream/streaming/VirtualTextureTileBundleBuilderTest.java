@@ -33,6 +33,21 @@ class VirtualTextureTileBundleBuilderTest {
 		assertEquals(0xFF0000FF, bundle.specular().get(0).pixel(20, 20));
 	}
 
+	@Test
+	void albedoOnlyBundleSkipsNormalAndSpecular() {
+		var bundleBuilder = new VirtualTextureTileBundleBuilder(
+			builder(List.of(source("albedo", image(0xFFFF0000)))), null, null
+		);
+
+		VirtualTextureTileBundleBuilder.Bundle bundle = bundleBuilder.build(
+			new VirtualTextureTileKey(1, 0, 0, 0), 2
+		);
+
+		assertEquals(2, bundle.albedo().size());
+		assertEquals(0, bundle.normal().size());
+		assertEquals(0, bundle.specular().size());
+	}
+
 	private static VirtualTextureTileBuilder builder(List<VirtualTextureTileBuilder.SpriteSource> sources) {
 		return new VirtualTextureTileBuilder(256, 256, 128, 2, 1, sources);
 	}

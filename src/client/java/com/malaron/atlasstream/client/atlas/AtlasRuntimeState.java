@@ -777,8 +777,8 @@ public final class AtlasRuntimeState {
 		int[] gpuPixels = cache.debugReadResidentPixels(key, localX, localY);
 		var bundle = bundleBuilder.build(key, 1);
 		int expectedAlbedo = bundle.albedo().get(0).pixel(localX, localY);
-		int expectedNormal = bundle.normal().get(0).pixel(localX, localY);
-		int expectedSpecular = bundle.specular().get(0).pixel(localX, localY);
+		int expectedNormal = bundle.normal().isEmpty() ? 0 : bundle.normal().get(0).pixel(localX, localY);
+		int expectedSpecular = bundle.specular().isEmpty() ? 0 : bundle.specular().get(0).pixel(localX, localY);
 		return List.of(
 			"sprite=" + sprite.contents().name() + " atlasPixel=" + atlasX + "," + atlasY
 				+ " key=" + key + " local=" + localX + "," + localY,
@@ -1158,8 +1158,10 @@ public final class AtlasRuntimeState {
 		List<NativeImage> normal = null;
 		List<NativeImage> specular = null;
 		try {
-			normal = buildNativeImages(bundle.normal());
-			specular = buildNativeImages(bundle.specular());
+			if (!bundle.normal().isEmpty()) {
+				normal = buildNativeImages(bundle.normal());
+				specular = buildNativeImages(bundle.specular());
+			}
 			return new NativeTileBundle(albedo, normal, specular);
 		} catch (RuntimeException | Error exception) {
 			closeImages(albedo);
@@ -1272,8 +1274,10 @@ public final class AtlasRuntimeState {
 		@Override
 		public void close() {
 			closeImages(albedo);
-			closeImages(normal);
-			closeImages(specular);
+			if (normal != null) {
+				closeImages(normal);
+				closeImages(specular);
+			}
 		}
 	}
 
@@ -3175,15 +3179,17 @@ public final class AtlasRuntimeState {
 			}
 			// Iris sampling is not enabled yet, but exercise its request/build/upload path with a bounded fixed cache.
 			// This tier remains intentionally small until all three PBR surfaces use one atomic residency lifecycle.
-			long cacheBudgetBytes = SodiumTerrainIntegration.isIrisShaderPackInUse()
+			boolean pbrTiles = SodiumTerrainIntegration.isIrisShaderPackInUse();
+			long cacheBudgetBytes = pbrTiles
 				? Math.max(minimumCacheBytes, IRIS_VIRTUAL_CACHE_BUDGET_BYTES)
 				: Math.max(minimumCacheBytes, Math.min(configuredBudgetBytes, atlasBudgetBytes));
+			// Without a shader pack nothing samples the normal and specular tiles, so only the albedo is streamed.
 			tileCache = new VirtualTextureGpuCache(
 				pageTable,
 				VIRTUAL_TILE_SIZE,
 				cacheMipLevels,
 				cacheBudgetBytes,
-				true
+				pbrTiles
 			);
 			metadataTexture = createVirtualTextureMetadata(atlasWidth, atlasHeight, atlasMipLevels);
 			VirtualTextureTileBuilder tileBuilder = createVirtualTextureTileBuilder(
@@ -3196,12 +3202,12 @@ public final class AtlasRuntimeState {
 			);
 			VirtualTextureTileBundleBuilder tileBundleBuilder = new VirtualTextureTileBundleBuilder(
 				tileBuilder,
-				createVirtualTexturePbrTileBuilder(
+				!pbrTiles ? null : createVirtualTexturePbrTileBuilder(
 					regions, atlasWidth, atlasHeight, atlasMipLevels, generation,
 					Minecraft.getInstance().getResourceManager(),
 					"_n", 0xFF8080FF, IrisPbrAtlasReducer::averageNormal
 				),
-				createVirtualTexturePbrTileBuilder(
+				!pbrTiles ? null : createVirtualTexturePbrTileBuilder(
 					regions, atlasWidth, atlasHeight, atlasMipLevels, generation,
 					Minecraft.getInstance().getResourceManager(),
 					"_s", 0, IrisPbrAtlasReducer::averageSpecular
