@@ -312,6 +312,22 @@ Without Iris, the cache limit bounds the GPU tile cache, subject to atlas and
 GPU size limits. With Iris, it is a soft target: the current working set may
 temporarily exceed it.
 
+#### GPU memory detection and VRAM budget
+
+With Iris, the near atlas is also capped to 25% of the GPU's dedicated memory,
+or `highResolutionCacheMiB` if that is smaller. Dedicated memory is read through
+the NVIDIA-only `GL_NVX_gpu_memory_info` extension, so detection works on NVIDIA
+GPUs only. On AMD and Intel GPUs the memory is unknown and the cap is just
+`highResolutionCacheMiB`, regardless of how much VRAM the card has. On a
+small-VRAM card, lower `highResolutionCacheMiB`; on a large one, raise it.
+
+JVM properties (add to the launcher's JVM arguments):
+
+| Property | Meaning |
+|---|---|
+| `-Datlasstream.vramMiB=8192` | Overrides detected GPU memory, in MiB. Also useful to simulate an 8 GiB card on a larger GPU. |
+| `-Datlasstream.vramBudgetFraction=0.25` | Share of GPU memory used for the near-atlas cap. Lower values are a stress setting. |
+
 </details>
 
 ## Commands
