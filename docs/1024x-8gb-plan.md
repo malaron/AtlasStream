@@ -46,6 +46,21 @@ Open:
 - Pinned: smaller far normal/specular (about 500-600 MiB; needs a shader change).
 - Steps 3 and 5 (virtual terrain path, retiring the near atlas) are not started.
 
+Next tasks, in order (not started unless noted):
+
+1. Heap exhaustion after switching shaders off and reloading: read the crash
+   reports and check whether the reload keeps the old and new atlases alive at once.
+2. Frame spikes of 1 s or more: log slow frames with the rescale, upload and
+   eviction counts around them, then catch one.
+3. Bounded decoding during pack loading (step 2 below); wait for the laptop log.
+4. A fallback budget for AMD and Intel GPUs, where memory detection is unavailable
+   and the 4096 MiB config budget is too high for 8 GiB cards.
+5. Parallelize the PBR reduction (about 8 s of a cold build).
+6. Unit tests for the rescale and free-slot paths where the slot-scaling bugs lived.
+7. Cleanup: the `wt-*` bisect worktrees and the `nearMipTiering` alias.
+8. Unlikely: smaller far normal/specular (needs a shader change and reopens
+   "PBR stays vanilla"), and steps 3 and 5.
+
 ## Current evidence (completed measurements, for reference)
 
 These are observations, not estimates of an 8 GiB laptop's peak:
