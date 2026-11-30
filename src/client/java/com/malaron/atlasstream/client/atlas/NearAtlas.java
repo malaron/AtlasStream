@@ -138,6 +138,31 @@ public final class NearAtlas implements AutoCloseable {
 	private final java.util.Map<TextureAtlasSprite, Long> lastNeeded = new java.util.HashMap<>();
 	private final java.util.Map<TextureAtlasSprite, long[]> pagesBySprite = new java.util.HashMap<>();
 	private final java.util.Map<Long, Integer> pageRefs = new java.util.HashMap<>();
+	// Experimental: far near-atlas sprites live in slots holding a 2^shift downscaled copy (with its own mip chain),
+	// so they take 1/4 or 1/16 of the slot area. The remap texture carries the shift to the shaders.
+	// On by default; nearMipTiering is the older name of the same switch.
+	private static final boolean SLOT_SCALING = Boolean.parseBoolean(System.getProperty(
+		"atlasstream.nearSlotScaling", System.getProperty("atlasstream.nearMipTiering", "true")));
+	private static final double[] SHIFT_BLOCKS = {
+		Double.parseDouble(System.getProperty("atlasstream.nearMip0Blocks", "8")),
+		Double.parseDouble(System.getProperty("atlasstream.nearMip1Blocks", "14")),
+		Double.parseDouble(System.getProperty("atlasstream.nearMip2Blocks", "28"))
+	};
+	private static final double SHIFT_HYSTERESIS_BLOCKS = 6.0;
+	private static final int MAX_SHIFT_LIMIT = Integer.getInteger("atlasstream.nearMaxShift", 3);
+	private static final boolean SHRINK_MOVES = !"false".equals(System.getProperty("atlasstream.nearShrinkMove"));
+	private static final int MAX_RESCALES_IN_FLIGHT = 6;
+	private static final int MIN_SHIFTED_SIDE = 64;
+	private static final double BUDGET_GPU_FRACTION = Double.parseDouble(System.getProperty("atlasstream.vramBudgetFraction", "0.25"));
+	private static final double MIN_PRESSURE_SCALE = 0.3;
+	private static final long PRESSURE_ADJUST_NANOS = 500_000_000L;
+	// Dedicated GPU memory in bytes where the driver reports it (NVIDIA), else -1.
+	private static final long GPU_MEMORY_BYTES = detectGpuMemoryBytes();
+	private double pressureScale = 1.0;
+	private long lastPressureAdjust;
+	private final java.util.Set<TextureAtlasSprite> rescaling = new java.util.HashSet<>();
+	private int rescaledUp;
+	private int rescaledDown;
 	private volatile Set<TextureAtlasSprite> activeSprites = Set.of();
 	private volatile double nearReach = -1.0;
 	private volatile double cameraX;
@@ -290,6 +315,10 @@ public final class NearAtlas implements AutoCloseable {
 		return !closed && !failed;
 	}
 
+	List<TextureAtlasSprite> residentSpriteList() {
+		return new java.util.ArrayList<>(resident.keySet());
+	}
+
 	boolean isResident(TextureAtlasSprite sprite) {
 		return isUsable() && resident.containsKey(sprite);
 	}
@@ -301,8 +330,9 @@ public final class NearAtlas implements AutoCloseable {
 		}
 		float sourceX = u * bigWidth;
 		float sourceY = v * bigHeight;
-		float mappedX = sourceX + geometry.x - geometry.bigX;
-		float mappedY = sourceY + geometry.y - geometry.bigY;
+		float scale = 1.0F / (1 << geometry.shift);
+		float mappedX = geometry.x + (sourceX - geometry.bigX) * scale;
+		float mappedY = geometry.y + (sourceY - geometry.bigY) * scale;
 		return new float[] {mappedX / width, mappedY / height};
 	}
 
@@ -466,7 +496,7 @@ public final class NearAtlas implements AutoCloseable {
 			throw exception;
 		}
 		GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
-		GpuTexture texture = new SparseGlTexture("AtlasStream near remap", cellsX, rows, 1, id);
+		GpuTexture texture = new SparseGlTexture("AtlasStream near remap", cellsX, rows, 1, id, false);
 		try {
 			remapView = RenderSystem.getDevice().createTextureView(texture);
 		} catch (RuntimeException | Error exception) {
@@ -509,23 +539,28 @@ public final class NearAtlas implements AutoCloseable {
 		}
 	}
 
-	// Points the layout cells of a sprite's slot at its compact slot (mapped) or clears them.
+	// Points the layout cells of a sprite's slot at its compact slot (mapped) or clears them. Each entry holds the
+	// destination cell origin in units of (cell >> shift) plus the shift; see IrisNearRemapMixin.
 	private void writeRemap(Geometry g, boolean mapped) {
 		int cx = g.bigX / cell;
 		int cy = g.bigY / cell;
-		int cw = Math.min(g.slotW / cell, cellsX - cx);
-		int ch = Math.min(g.slotH / cell, cellsY - cy);
+		int cw = Math.min(Math.ceilDiv(g.width + 2 * g.padX, cell), cellsX - cx);
+		int ch = Math.min(Math.ceilDiv(g.height + 2 * g.padY, cell), cellsY - cy);
 		if (cw <= 0 || ch <= 0) {
 			return;
 		}
-		int value = 0;
-		if (mapped) {
-			int dx = (g.x - g.bigX) / cell + 32768;
-			int dy = (g.y - g.bigY) / cell + 4096;
-			value = packBytes(dx & 0xFF, dx >> 8, dy & 0xFF, 0x80 | (dy >> 8));
-		}
 		int[] texels = new int[cw * ch];
-		Arrays.fill(texels, value);
+		if (mapped) {
+			int unit = cell >> g.shift;
+			for (int j = 0; j < ch; j++) {
+				int uy = g.y / unit + j;
+				for (int i = 0; i < cw; i++) {
+					int ux = g.x / unit + i;
+					int alpha = 0x80 | (((uy >> 12) & 1) << 6) | (g.shift << 4) | ((uy >> 8) & 0x0F);
+					texels[j * cw + i] = packBytes(ux & 0xFF, ux >> 8, uy & 0xFF, alpha);
+				}
+			}
+		}
 		uploadRemapRect(cx, cy, cw, ch, texels);
 	}
 
@@ -774,6 +809,7 @@ public final class NearAtlas implements AutoCloseable {
 				LodPerformanceStats.recordNearPressure(System.nanoTime() - start, evictedSprites - beforeEvictions);
 			}
 		}
+		adjustPressure(config, now);
 		evictUnneeded(needed, config, radius <= 0.0, now);
 		// Simulate reservations so each retry has enough free space before it is queued.
 		if (!waitingForSlot.isEmpty() && !freeSlots.isEmpty()) {
@@ -794,6 +830,179 @@ public final class NearAtlas implements AutoCloseable {
 			retryIncoming.addAll(retries);
 		}
 		freedSlots = 0;
+		retier();
+	}
+
+	// Largest slot downscale the remap encoding and the atlas size allow.
+	private int maxShift() {
+		if (!SLOT_SCALING || !compact || isHybrid()) {
+			return 0;
+		}
+		// The remap entry addresses 8192 units of (cell >> shift) texels per axis.
+		int byHeight = 0;
+		while (byHeight < 3 && height <= 8192 * (cell >> (byHeight + 1))) {
+			byHeight++;
+		}
+		return Math.min(Math.min(byHeight, MAX_SHIFT_LIMIT), Integer.numberOfTrailingZeros(cell));
+	}
+
+	private int shiftFor(TextureAtlasSprite sprite, double blocks, int current, boolean resident) {
+		int max = maxShift();
+		if (max == 0 || sprite.contents().isAnimated()) {
+			return 0;
+		}
+		int side = Math.min(sprite.contents().width(), sprite.contents().height());
+		while (max > 0 && (side >> max) < MIN_SHIFTED_SIDE) {
+			max--;
+		}
+		// The thresholds are tuned for 1024px sprites; a smaller texture needs its detail at proportionally larger distances.
+		double distance = blocks * Math.max(sprite.contents().width(), sprite.contents().height()) / 1024.0;
+		int wanted = shiftAt(distance, 0.0);
+		if (resident && wanted > current) {
+			wanted = Math.max(current, shiftAt(distance, -SHIFT_HYSTERESIS_BLOCKS));
+		}
+		return Math.min(max, wanted);
+	}
+
+	// Number of shift thresholds the distance has passed, with the thresholds moved by `offset` blocks.
+	// Under VRAM pressure the thresholds shrink, so sprites drop to smaller slots sooner.
+	private int shiftAt(double distance, double offset) {
+		int shift = 0;
+		while (shift < SHIFT_BLOCKS.length && distance >= SHIFT_BLOCKS[shift] * pressureScale - offset) {
+			shift++;
+		}
+		return shift;
+	}
+
+	private static long detectGpuMemoryBytes() {
+		long override = Long.getLong("atlasstream.vramMiB", -1L);
+		if (override > 0) {
+			return override * 1024L * 1024L;
+		}
+		try {
+			if (GL.getCapabilities().GL_NVX_gpu_memory_info) {
+				// GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX, in KiB.
+				return GL11.glGetInteger(0x9047) * 1024L;
+			}
+		} catch (RuntimeException exception) {
+			// No current GL context or capabilities: treat the memory as unknown.
+		}
+		return -1L;
+	}
+
+	// Budget for committed near-atlas memory: the configured limit, capped to a share of the GPU's dedicated memory.
+	private long effectiveBudgetBytes(LodConfig config) {
+		long budget = config.highResolutionCacheMiB() * 1024L * 1024L;
+		long gpu = GPU_MEMORY_BYTES;
+		return gpu > 0 ? Math.min(budget, (long) (gpu * BUDGET_GPU_FRACTION)) : budget;
+	}
+
+	// Tightens the distance thresholds while committed memory is over budget and relaxes them once it is well under.
+	private void adjustPressure(LodConfig config, long now) {
+		if (now - lastPressureAdjust < PRESSURE_ADJUST_NANOS) {
+			return;
+		}
+		lastPressureAdjust = now;
+		long budget = effectiveBudgetBytes(config);
+		long committed = committedBytes();
+		if (committed > budget) {
+			pressureScale = Math.max(MIN_PRESSURE_SCALE, pressureScale * 0.92);
+		} else if (committed < budget * 0.85) {
+			pressureScale = Math.min(1.0, pressureScale * 1.04);
+		}
+	}
+
+	private int initialShift(TextureAtlasSprite sprite) {
+		Double distance = spriteDistance.get(sprite);
+		if (distance == null || preferredSprites.contains(sprite)) {
+			return 0;
+		}
+		return shiftFor(sprite, distance, 0, false);
+	}
+
+	// Render thread only. Moves sprites that went far into smaller slots and back to full size when they come close.
+	private void retier() {
+		if (maxShift() == 0 || closed || failed) {
+			return;
+		}
+		List<TextureAtlasSprite> changes = new ArrayList<>();
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			TextureAtlasSprite sprite = entry.getKey();
+			if (!rescaling.contains(sprite) && desiredShift(sprite, entry.getValue()) != entry.getValue().shift) {
+				changes.add(sprite);
+			}
+		}
+		changes.sort(this::comparePriority);
+		for (TextureAtlasSprite sprite : changes) {
+			if (rescaling.size() >= MAX_RESCALES_IN_FLIGHT) {
+				break;
+			}
+			startRescale(sprite, resident.get(sprite), desiredShift(sprite, resident.get(sprite)));
+		}
+	}
+
+	private int desiredShift(TextureAtlasSprite sprite, Geometry current) {
+		Double distance = spriteDistance.get(sprite);
+		if (distance == null) {
+			return current.shift;
+		}
+		return preferredSprites.contains(sprite) ? 0 : shiftFor(sprite, distance, current.shift, true);
+	}
+
+	// Shrinking reuses the corner of the sprite's own slot, so it cannot fail; growing needs a free slot and is retried.
+	private void startRescale(TextureAtlasSprite sprite, Geometry current, int shift) {
+		boolean grow = shift < current.shift;
+		Geometry target;
+		if (grow) {
+			boolean logged = overflowLogged;
+			int overflows = overflowCount;
+			target = geometry(sprite, shift);
+			overflowLogged = logged;
+			overflowCount = overflows;
+			slotsFull = false;
+			if (target == null) {
+				return;
+			}
+		} else {
+			int[] size = slotSize(current.width, current.height, current.padX, current.padY, shift);
+			// A small slot elsewhere lets the old large slot return whole; otherwise shrink in place.
+			int[] moved = !SHRINK_MOVES || CompactFreeSlots.isLarge(size[0], size[1]) ? null : freeSlots.allocate(size[0], size[1]);
+			target = moved != null
+				? new Geometry(moved[0], moved[1], current.width, current.height, current.padX, current.padY,
+					current.bigX, current.bigY, size[0], size[1], shift)
+				: new Geometry(current.x, current.y, current.width, current.height, current.padX, current.padY,
+					current.bigX, current.bigY, size[0], size[1], shift);
+		}
+		boolean ownsSlot = target.x != current.x || target.y != current.y;
+		try {
+			Geometry geometry = target;
+			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
+			Future<List<List<LevelData>>> pbr = submitPbr(sprite, geometry);
+			rescaling.add(sprite);
+			jobs.add(new Job(sprite, geometry, albedoLevels, pbr, current));
+		} catch (RuntimeException exception) {
+			if (ownsSlot) {
+				freeSlot(target);
+			}
+			AtlasStream.LOGGER.warn("Could not rescale near sprite {}: {}", sprite.contents().name(), exception.getMessage());
+		}
+	}
+
+	private Future<List<List<LevelData>>> submitPbr(TextureAtlasSprite sprite, Geometry geometry) {
+		return executor.submit(() -> List.of(
+			pbrLevels(sprite.contents().name(), "_n", DEFAULT_NORMAL, IrisPbrAtlasReducer::averageNormal, geometry),
+			pbrLevels(sprite.contents().name(), "_s", DEFAULT_SPECULAR, IrisPbrAtlasReducer::averageSpecular, geometry)
+		));
+	}
+
+	// Slot size in compact texels for a sprite stored at 1/2^shift of its layout size.
+	private int[] slotSize(int w, int h, int padX, int padY, int shift) {
+		int layoutW = Math.ceilDiv(w + 2 * padX, cell) * cell;
+		int layoutH = Math.ceilDiv(h + 2 * padY, cell) * cell;
+		return new int[] {
+			Math.ceilDiv(Math.ceilDiv(layoutW, 1 << shift), cell) * cell,
+			Math.ceilDiv(Math.ceilDiv(layoutH, 1 << shift), cell) * cell
+		};
 	}
 
 	private double distanceOf(TextureAtlasSprite sprite) {
@@ -823,9 +1032,8 @@ public final class NearAtlas implements AutoCloseable {
 		if (w <= 0 || h <= 0 || padX < 0 || padY < 0) {
 			return -1L;
 		}
-		long slotW = (long) Math.ceilDiv(w + 2 * padX, cell) * cell;
-		long slotH = (long) Math.ceilDiv(h + 2 * padY, cell) * cell;
-		return (slotW << 32) | slotH;
+		int[] size = slotSize(w, h, padX, padY, initialShift(sprite));
+		return ((long) size[0] << 32) | size[1];
 	}
 
 	private static boolean allocateFrom(CompactFreeSlots free, long key) {
@@ -916,7 +1124,7 @@ public final class NearAtlas implements AutoCloseable {
 	// Frees sprites nothing has needed for a while. Normally only when over the cache budget; with the near
 	// distance off there is no use for the atlas, so everything is released.
 	private void evictUnneeded(Set<TextureAtlasSprite> needed, LodConfig config, boolean off, long now) {
-		long budget = config.highResolutionCacheMiB() * 1024L * 1024L;
+		long budget = effectiveBudgetBytes(config);
 		long committed = committedBytes();
 		if (!off && committed <= budget) {
 			return;
@@ -968,6 +1176,7 @@ public final class NearAtlas implements AutoCloseable {
 			prepared.levels.cancel(false);
 		}
 		lastNeeded.remove(sprite);
+		rescaling.remove(sprite);
 		requested.remove(sprite);
 		residentSprites--;
 		evictedSprites++;
@@ -1264,7 +1473,90 @@ public final class NearAtlas implements AutoCloseable {
 		return out.length() == 0 ? "none" : out.toString();
 	}
 
+	private String tierSummary() {
+		int[] counts = new int[4];
+		for (Geometry g : resident.values()) {
+			counts[Math.min(counts.length - 1, g.shift)]++;
+		}
+		return "slot scale counts 1x/2x/4x/8x smaller " + counts[0] + "/" + counts[1] + "/" + counts[2] + "/" + counts[3];
+	}
+
 	public List<String> debugLines() {
+		List<String> lines = new ArrayList<>(baseDebugLines());
+		lines.add(fullSizeSummary());
+		lines.addAll(mipBrightnessLines());
+		return lines;
+	}
+
+	// Which sprites still hold full-size large slots: preferred ones, or bucketed by distance in blocks.
+	private String fullSizeSummary() {
+		int preferred = 0;
+		int unknown = 0;
+		int[] buckets = new int[6];
+		double[] limits = {4, 8, 14, 28, 56};
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			Geometry g = entry.getValue();
+			if (g.shift != 0 || Math.min(g.slotW, g.slotH) < 512) {
+				continue;
+			}
+			TextureAtlasSprite sprite = entry.getKey();
+			Double distance = spriteDistance.get(sprite);
+			if (preferredSprites.contains(sprite)) {
+				preferred++;
+			} else if (distance == null) {
+				unknown++;
+			} else {
+				int bucket = 0;
+				while (bucket < limits.length && distance >= limits[bucket]) {
+					bucket++;
+				}
+				buckets[bucket]++;
+			}
+		}
+		long slotTexels = 0;
+		for (Geometry g : resident.values()) {
+			slotTexels += (long) g.slotW * g.slotH;
+		}
+		// Three layers, 4 bytes per texel, about 4/3 for the mip chain.
+		double expectedMiB = slotTexels * 3.0 * 4.0 * 4.0 / 3.0 / (1024.0 * 1024.0);
+		return "Near resident slots hold about " + String.format(java.util.Locale.ROOT, "%.0f MiB", expectedMiB)
+			+ " of texels; full-size large slots: " + preferred + " preferred, " + unknown + " without distance; by blocks <4/<8/<14/<28/<56/more "
+			+ buckets[0] + "/" + buckets[1] + "/" + buckets[2] + "/" + buckets[3] + "/" + buckets[4] + "/" + buckets[5];
+	}
+
+	// Average brightness of each stored mip level for resident sprites matching -Datlasstream.mipProbe.
+	private List<String> mipBrightnessLines() {
+		String probe = System.getProperty("atlasstream.mipProbe", "packed_mud");
+		List<String> lines = new ArrayList<>();
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			TextureAtlasSprite sprite = entry.getKey();
+			if (!sprite.contents().name().getPath().contains(probe) || lines.size() >= 3) {
+				continue;
+			}
+			NativeImage[] mips = ((SpriteContentsAccessor) sprite.contents()).atlasStream$getMipImages();
+			StringBuilder line = new StringBuilder("Near mip brightness " + sprite.contents().name() + " shift "
+				+ entry.getValue().shift + " (" + mips.length + " stored levels):");
+			for (int level = 0; level < mips.length; level++) {
+				NativeImage image = mips[level];
+				long sum = 0;
+				long count = 0;
+				for (int y = 0; y < image.getHeight(); y++) {
+					for (int x = 0; x < image.getWidth(); x++) {
+						int pixel = image.getPixel(x, y);
+						if (((pixel >>> 24) & 0xFF) != 0) {
+							sum += ((pixel >> 16) & 0xFF) + ((pixel >> 8) & 0xFF) + (pixel & 0xFF);
+							count++;
+						}
+					}
+				}
+				line.append(String.format(java.util.Locale.ROOT, " L%d=%.2f", level, count == 0 ? 0.0 : sum / (3.0 * count)));
+			}
+			lines.add(line.toString());
+		}
+		return lines;
+	}
+
+	private List<String> baseDebugLines() {
 		long bytes = committedBytes();
 		return List.of(
 			"Near slot sizes: " + slotSizeSummary(),
@@ -1273,10 +1565,25 @@ public final class NearAtlas implements AutoCloseable {
 				+ " pending, " + evictedSprites + " evicted, " + failedSprites + " failed, " + waitingForSlot.size() + " waiting for a slot, " + overflowCount + " slot overflows",
 			"Near animation: " + activeSprites.size() + " sprites active, " + uploadsPerSecond + " uploads/s, backlog avg "
 				+ String.format(java.util.Locale.ROOT, "%.0f", averageBacklog) + " peak " + displayedPeak,
+			"Near slot scaling: " + (maxShift() > 0
+				? tierSummary() + ", " + rescaledUp + " grown, " + rescaledDown + " shrunk, "
+					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT_BLOCKS[0] + " blocks, 1/4 beyond " + SHIFT_BLOCKS[1] + ", 1/8 beyond " + SHIFT_BLOCKS[2] + ")"
+				: "off (-Datlasstream.nearSlotScaling=false)"),
 			"Near committed VRAM: " + String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
-				+ " / budget " + AtlasStreamClient.getConfig().highResolutionCacheMiB() + " MiB"
+				+ " / budget " + effectiveBudgetBytes(AtlasStreamClient.getConfig()) / (1024 * 1024) + " MiB (GPU "
+				+ (GPU_MEMORY_BYTES > 0 ? GPU_MEMORY_BYTES / (1024 * 1024) + " MiB" : "unknown") + ", thresholds x"
+				+ String.format(java.util.Locale.ROOT, "%.2f", pressureScale) + ")"
 				+ (failed ? " (disabled after an error)" : "")
 		);
+	}
+
+	String animationDebugLine(TextureAtlasSprite sprite) {
+		PreparedFrame prepared = preparing.get(sprite);
+		return "Near: resident=" + resident.containsKey(sprite)
+			+ ", active=" + activeSprites.contains(sprite)
+			+ ", last=" + lastFrame.get(sprite)
+			+ ", pending=" + pendingFrames.get(sprite)
+			+ ", preparing=" + (prepared == null ? "none" : prepared.key() + " (done=" + prepared.levels().isDone() + ")");
 	}
 
 	public List<String> sectionDebugLines(String label, int x, int y, int z) {
@@ -1350,8 +1657,8 @@ public final class NearAtlas implements AutoCloseable {
 			lines.add("No GPU slot to inspect. Use /atlasstream near-debug while targeting the block to check section residency.");
 			return lines;
 		}
-		if (sprite.contents().isAnimated()) {
-			throw new IllegalStateException("Sprite alpha readback currently supports static sprites only");
+		if (sprite.contents().isAnimated() || geometry.shift != 0) {
+			throw new IllegalStateException("Sprite alpha readback supports only static sprites stored at full size");
 		}
 		if (!GL.getCapabilities().OpenGL30) {
 			throw new IllegalStateException("OpenGL 3.0 framebuffer support is required for sprite alpha readback");
@@ -1453,7 +1760,7 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private void startJob(TextureAtlasSprite sprite) {
-		Geometry geometry = geometry(sprite);
+		Geometry geometry = geometry(sprite, initialShift(sprite));
 		if (geometry == null) {
 			if (slotsFull) {
 				slotsFull = false;
@@ -1472,11 +1779,7 @@ public final class NearAtlas implements AutoCloseable {
 		}
 		try {
 			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
-			Future<List<List<LevelData>>> pbr = executor.submit(() -> List.of(
-				pbrLevels(sprite.contents().name(), "_n", DEFAULT_NORMAL, IrisPbrAtlasReducer::averageNormal, geometry),
-				pbrLevels(sprite.contents().name(), "_s", DEFAULT_SPECULAR, IrisPbrAtlasReducer::averageSpecular, geometry)
-			));
-			jobs.add(new Job(sprite, geometry, albedoLevels, pbr));
+			jobs.add(new Job(sprite, geometry, albedoLevels, submitPbr(sprite, geometry), null));
 		} catch (RuntimeException exception) {
 			freeSlot(geometry);
 			failedSprites++;
@@ -1485,6 +1788,10 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private void finishJob(Job job) {
+		if (job.previous != null) {
+			finishRescale(job);
+			return;
+		}
 		try {
 			List<List<LevelData>> pbr = job.pbr.get();
 			long[] pageKeys = pageKeys(job.albedo);
@@ -1512,7 +1819,68 @@ public final class NearAtlas implements AutoCloseable {
 		}
 	}
 
-	private Geometry geometry(TextureAtlasSprite sprite) {
+	// Swaps a resident sprite's slot contents for a rescaled copy. Shrinking happens in the corner of the same slot.
+	private void finishRescale(Job job) {
+		TextureAtlasSprite sprite = job.sprite;
+		Geometry old = job.previous;
+		Geometry target = job.geometry;
+		boolean shrink = target.x == old.x && target.y == old.y;
+		rescaling.remove(sprite);
+		if (resident.get(sprite) != old) {
+			if (!shrink) {
+				freeSlot(target);
+			}
+			return;
+		}
+		int previousBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+		try {
+			List<List<LevelData>> pbr = job.pbr.get();
+			long[] newPages = pageKeys(job.albedo);
+			write(albedo, job.albedo);
+			write(normal, pbr.get(0));
+			write(specular, pbr.get(1));
+			writeRemap(target, true);
+			for (long key : newPages) {
+				pageRefs.merge(key, 1, Integer::sum);
+			}
+			Set<Long> released = new java.util.HashSet<>();
+			for (long key : SparsePageRuns.releaseReferences(pageRefs, pagesBySprite.get(sprite))) {
+				released.add(key);
+			}
+			pagesBySprite.put(sprite, newPages);
+			resident.put(sprite, target);
+			if (shrink) {
+				if (old.slotW > target.slotW) {
+					freeSlots.release(old.x + target.slotW, old.y, old.slotW - target.slotW, target.slotH);
+				}
+				if (old.slotH > target.slotH) {
+					freeSlots.release(old.x, old.y + target.slotH, old.slotW, old.slotH - target.slotH);
+				}
+			} else {
+				freeSlot(old);
+			}
+			if (target.shift > old.shift) {
+				rescaledDown++;
+			} else {
+				rescaledUp++;
+			}
+			uncommitReleased(released);
+			checkGl("rescaling a near sprite");
+			RESIDENCY_REVISION.incrementAndGet();
+		} catch (java.util.concurrent.ExecutionException | InterruptedException | RuntimeException exception) {
+			AtlasStream.LOGGER.error("Could not rescale near sprite {}", sprite.contents().name(), exception);
+			if (!shrink) {
+				freeSlot(target);
+			}
+			if (exception instanceof IllegalStateException) {
+				failed = true;
+			}
+		} finally {
+			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
+		}
+	}
+
+	private Geometry geometry(TextureAtlasSprite sprite, int shift) {
 		int w = sprite.contents().width();
 		int h = sprite.contents().height();
 		int padX = Math.round(sprite.getU0() * bigWidth) - sprite.getX();
@@ -1523,7 +1891,7 @@ public final class NearAtlas implements AutoCloseable {
 			return null;
 		}
 		if (!compact) {
-			return new Geometry(sprite.getX(), sprite.getY(), w, h, padX, padY, sprite.getX(), sprite.getY(), 0, 0);
+			return new Geometry(sprite.getX(), sprite.getY(), w, h, padX, padY, sprite.getX(), sprite.getY(), 0, 0, 0);
 		}
 		if (sprite.getX() % cell != 0 || sprite.getY() % cell != 0) {
 			if (!misalignedLogged) {
@@ -1533,8 +1901,9 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			return null;
 		}
-		int slotW = Math.ceilDiv(w + 2 * padX, cell) * cell;
-		int slotH = Math.ceilDiv(h + 2 * padY, cell) * cell;
+		int[] size = slotSize(w, h, padX, padY, shift);
+		int slotW = size[0];
+		int slotH = size[1];
 		int[] slot = allocateSlot(slotW, slotH);
 		if (slot == null) {
 			slotsFull = true;
@@ -1548,7 +1917,7 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			return null;
 		}
-		return new Geometry(slot[0], slot[1], w, h, padX, padY, sprite.getX(), sprite.getY(), slotW, slotH);
+		return new Geometry(slot[0], slot[1], w, h, padX, padY, sprite.getX(), sprite.getY(), slotW, slotH, shift);
 	}
 
 	private List<LevelData> albedoLevels(TextureAtlasSprite sprite, Geometry geometry, int frameIndex) {
@@ -1564,28 +1933,68 @@ public final class NearAtlas implements AutoCloseable {
 		int frameColumn = frameIndex % columns;
 		int frameRow = Math.min(rows - 1, frameIndex / columns);
 		List<LevelData> levels = new ArrayList<>();
-		for (int level = 0; level < Math.min(mipLevels, mips.length); level++) {
-			NativeImage image = mips[level];
-			int sw = Math.max(1, image.getWidth() / columns);
-			int sh = Math.max(1, image.getHeight() / rows);
-			int originX = frameColumn * sw;
-			int originY = frameRow * sh;
-			int[] source = new int[sw * sh];
-			for (int y = 0; y < sh; y++) {
-				for (int x = 0; x < sw; x++) {
-					source[y * sw + x] = image.getPixel(originX + x, originY + y);
+		int shift = geometry.shift;
+		// A shifted slot starts at the sprite's level `shift`; levels past the stored chain are box-filtered.
+		int limit = shift == 0 ? Math.min(mipLevels, mips.length) : shift + mipLevels;
+		int[] source = null;
+		int sw = 0;
+		int sh = 0;
+		for (int level = 0; level < limit; level++) {
+			if (level < mips.length) {
+				NativeImage image = mips[level];
+				sw = Math.max(1, image.getWidth() / columns);
+				sh = Math.max(1, image.getHeight() / rows);
+				int originX = frameColumn * sw;
+				int originY = frameRow * sh;
+				source = new int[sw * sh];
+				for (int y = 0; y < sh; y++) {
+					for (int x = 0; x < sw; x++) {
+						source[y * sw + x] = image.getPixel(originX + x, originY + y);
+					}
 				}
-			}
-			if (preserveTransparent) {
-				if (level == 0) {
-					correctedAlpha = new TranslucentMipAlpha(source, sw, sh);
-				} else {
-					correctedAlpha.applyNext(source, sw, sh);
+				if (preserveTransparent) {
+					if (level == 0) {
+						correctedAlpha = new TranslucentMipAlpha(source, sw, sh);
+					} else {
+						correctedAlpha.applyNext(source, sw, sh);
+					}
 				}
+			} else {
+				source = halve(source, sw, sh);
+				sw = Math.max(1, sw / 2);
+				sh = Math.max(1, sh / 2);
 			}
-			levels.add(padded(level, geometry, source, sw, sh));
+			if (level >= shift) {
+				levels.add(padded(level - shift, geometry, source, sw, sh));
+			}
 		}
 		return levels;
+	}
+
+	private static int[] halve(int[] source, int sw, int sh) {
+		int nw = Math.max(1, sw / 2);
+		int nh = Math.max(1, sh / 2);
+		int[] out = new int[nw * nh];
+		for (int y = 0; y < nh; y++) {
+			int y0 = Math.min(sh - 1, y * 2);
+			int y1 = Math.min(sh - 1, y * 2 + 1);
+			for (int x = 0; x < nw; x++) {
+				int x0 = Math.min(sw - 1, x * 2);
+				int x1 = Math.min(sw - 1, x * 2 + 1);
+				int a = source[y0 * sw + x0];
+				int b = source[y0 * sw + x1];
+				int c = source[y1 * sw + x0];
+				int d = source[y1 * sw + x1];
+				int result = 0;
+				for (int shiftBits = 0; shiftBits < 32; shiftBits += 8) {
+					int sum = ((a >>> shiftBits) & 0xFF) + ((b >>> shiftBits) & 0xFF)
+						+ ((c >>> shiftBits) & 0xFF) + ((d >>> shiftBits) & 0xFF);
+					result |= ((sum + 2) >> 2) << shiftBits;
+				}
+				out[y * nw + x] = result;
+			}
+		}
+		return out;
 	}
 
 	private List<LevelData> pbrLevels(
@@ -1618,7 +2027,7 @@ public final class NearAtlas implements AutoCloseable {
 		List<LevelData> levels = new ArrayList<>();
 		int currentWidth = w;
 		int currentHeight = h;
-		for (int level = 0; level < mipLevels; level++) {
+		for (int level = 0; level < mipLevels + geometry.shift; level++) {
 			if (level > 0) {
 				int nextWidth = Math.max(1, currentWidth / 2);
 				int nextHeight = Math.max(1, currentHeight / 2);
@@ -1641,15 +2050,17 @@ public final class NearAtlas implements AutoCloseable {
 				currentWidth = nextWidth;
 				currentHeight = nextHeight;
 			}
-			levels.add(padded(level, geometry, current, currentWidth, currentHeight));
+			if (level >= geometry.shift) {
+				levels.add(padded(level - geometry.shift, geometry, current, currentWidth, currentHeight));
+			}
 		}
 		return levels;
 	}
 
 	// Extends the sprite's edge pixels into its atlas padding, as vanilla's clamped sprite blit does.
 	private static LevelData padded(int level, Geometry geometry, int[] source, int sw, int sh) {
-		int qw = Math.max(sw, Math.max(1, (geometry.width + 2 * geometry.padX) >> level));
-		int qh = Math.max(sh, Math.max(1, (geometry.height + 2 * geometry.padY) >> level));
+		int qw = Math.max(sw, Math.max(1, (geometry.width + 2 * geometry.padX) >> (level + geometry.shift)));
+		int qh = Math.max(sh, Math.max(1, (geometry.height + 2 * geometry.padY) >> (level + geometry.shift)));
 		int padX = (qw - sw) / 2;
 		int padY = (qh - sh) / 2;
 		int[] out = new int[qw * qh];
@@ -1816,7 +2227,7 @@ public final class NearAtlas implements AutoCloseable {
 				throw exception;
 			}
 			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
-			GpuTexture texture = new SparseGlTexture(label, width, height, mipLevels, id);
+			GpuTexture texture = new SparseGlTexture(label, width, height, mipLevels, id, true);
 			GpuTextureView view;
 			try {
 				view = RenderSystem.getDevice().createTextureView(texture);
@@ -1838,13 +2249,17 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private record Geometry(
-		int x, int y, int width, int height, int padX, int padY, int bigX, int bigY, int slotW, int slotH
+		int x, int y, int width, int height, int padX, int padY, int bigX, int bigY, int slotW, int slotH, int shift
 	) {
 	}
 
 	private record LevelData(int level, int x, int y, int width, int height, int[] argb) {
 	}
 
-	private record Job(TextureAtlasSprite sprite, Geometry geometry, List<LevelData> albedo, Future<List<List<LevelData>>> pbr) {
+	// previous is the sprite's current geometry for a rescale and null for a new sprite.
+	private record Job(
+		TextureAtlasSprite sprite, Geometry geometry, List<LevelData> albedo,
+		Future<List<List<LevelData>>> pbr, Geometry previous
+	) {
 	}
 }

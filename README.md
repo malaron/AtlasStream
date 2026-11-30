@@ -83,6 +83,8 @@ See [Reduced-atlas disk cache](#reduced-atlas-disk-cache) for cache behavior and
 invalidation details.
 
 Reported issues and deferred investigations are tracked in [BUGS.md](./BUGS.md).
+The loading and virtual-cache roadmap for 1024x packs on 8 GiB GPUs is in
+[docs/1024x-8gb-plan.md](./docs/1024x-8gb-plan.md).
 
 ## How it works
 
@@ -330,12 +332,15 @@ temporarily exceed it.
 | `/atlasstream vram` | Print GPU and atlas VRAM information. |
 | `/atlasstream cache` | Print streaming/cache status. |
 | `/atlasstream near-debug` | Report near-atlas misses and slot pressure. |
+| `/atlasstream animation-debug <sprite>` | Report an animated sprite's frame and streaming state. |
 
 <details>
 <summary><strong>Advanced diagnostic and comparison commands</strong></summary>
 
-`/atlasstream vram` prints a VRAM report, and an F3 debug entry shows the
-current mode and atlas state. With Iris, `/atlasstream near-debug` reports
+`/atlasstream vram` estimates registered non-sparse textures at four bytes per
+texel; it excludes sparse textures and other GPU allocations, and is not total
+VRAM usage. Near-atlas committed memory is reported separately. An F3 debug
+entry shows the current mode and atlas state. With Iris, `/atlasstream near-debug` reports
 missing near-atlas sprites and targeted block sections, writes details to the
 log, and includes slot-pressure information.
 `/atlasstream sprite-alpha minecraft:block/poppy` compares selected source, original CPU

@@ -15,4 +15,7 @@ public interface SpriteContentsAccessor {
 
 	@Accessor("mipmapStrategy")
 	MipmapStrategy atlasStream$getMipmapStrategy();
+
+	@Accessor("animatedTexture")
+	SpriteContents.AnimatedTexture atlasStream$getAnimatedTexture();
 }

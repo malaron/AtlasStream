@@ -64,7 +64,8 @@ import net.minecraft.server.packs.resources.ResourceManager;
 
 public final class AtlasRuntimeState {
 	private static final int VIRTUAL_TILE_SIZE = 128;
-	private static final long IRIS_VIRTUAL_CACHE_BUDGET_BYTES = 768L * 1024 * 1024;
+	private static final long IRIS_VIRTUAL_CACHE_BUDGET_BYTES =
+		Long.getLong("atlasstream.irisVirtualCacheMiB", 256L) * 1024 * 1024;
 	private static final long MAX_PREVIEW_BYTES = 2048L * 1024 * 1024;
 	private static final long MAX_ANIMATION_BLEND_CACHE_BYTES = 32L * 1024 * 1024;
 	private static final AnimationBlendCache<AnimationBlendKey, List<NativeImage>> animationBlendCache =
@@ -515,6 +516,11 @@ public final class AtlasRuntimeState {
 
 	// A build finished before Iris created its pipeline is held until it exists, since the GPU side needs Iris's
 	// PBR holders. Only the cheap GPU step waits; the images are already built.
+	private static String coldHeap() {
+		Runtime runtime = Runtime.getRuntime();
+		return "heap " + ((runtime.totalMemory() - runtime.freeMemory()) >> 20) + " of " + (runtime.maxMemory() >> 20) + " MiB";
+	}
+
 	private static void activateOrPark(boolean defer, Runnable activate) {
 		if (defer && !irisActivationReady()) {
 			parkedActivation = activate;
@@ -1115,6 +1121,7 @@ public final class AtlasRuntimeState {
 			Integer.numberOfTrailingZeros(VIRTUAL_TILE_SIZE) + 1,
 			virtualTextureGpuPageTable.layout().mipLevelCount()
 		);
+		boolean irisPack = SodiumTerrainIntegration.isIrisShaderPackInUse();
 		while (loadingTiles.size() < MAX_TILES_LOADING) {
 			var request = pendingVirtualTextureTiles.pollRequest();
 			if (request == null) {
@@ -1126,6 +1133,11 @@ public final class AtlasRuntimeState {
 				continue;
 			}
 			AnimatedTile snapshot = snapshotAnimatedTile(builder, key);
+			// Iris shaders sample these tiles directly and animated tiles are not refreshed for them, so tiles with
+			// animated sprites stay out and those sprites keep reading the animated atlas.
+			if (irisPack && !snapshot.names().isEmpty()) {
+				continue;
+			}
 			loadingTiles.put(key, new PreparedTile(snapshot, animatedTileExecutor.submit(
 				() -> {
 					NativeTileBundle images = buildTileBundle(key, cacheMipLevels);
@@ -1610,6 +1622,66 @@ public final class AtlasRuntimeState {
 			pendingQuads,
 			VIRTUAL_TEXTURE_REQUEST_TRACKER.completedQuadCount(),
 			VIRTUAL_TEXTURE_REQUEST_TRACKER.capturedSpriteUseCount()
+		);
+	}
+
+	public static synchronized List<String> nearVirtualOverlapLines() {
+		NearAtlas near = nearAtlas;
+		VirtualTextureGpuCache cache = virtualTextureGpuCache;
+		VirtualTextureGpuPageTable pageTable = virtualTextureGpuPageTable;
+		TextureAtlas atlas = previewedAtlas;
+		if (near == null || !near.isUsable() || cache == null || pageTable == null || atlas == null) {
+			return List.of("Near/virtual overlap: unavailable (needs the near atlas and the virtual cache)");
+		}
+		int atlasWidth = ((TextureAtlasAccessor) atlas).atlasStream$getWidth();
+		int atlasHeight = ((TextureAtlasAccessor) atlas).atlasStream$getHeight();
+		int mips = pageTable.layout().mipLevelCount();
+		Set<VirtualTextureTileKey> overlap = new java.util.HashSet<>();
+		long[] perMip = new long[mips];
+		Map<String, Integer> tilesBySprite = new java.util.HashMap<>();
+		List<TextureAtlasSprite> residentSprites = near.residentSpriteList();
+		int spritesWithTiles = 0;
+		for (TextureAtlasSprite sprite : residentSprites) {
+			int x0 = (int) Math.floor(sprite.getU0() * atlasWidth);
+			int y0 = (int) Math.floor(sprite.getV0() * atlasHeight);
+			int x1 = Math.max(x0, (int) Math.ceil(sprite.getU1() * atlasWidth) - 1);
+			int y1 = Math.max(y0, (int) Math.ceil(sprite.getV1() * atlasHeight) - 1);
+			boolean any = false;
+			for (int mip = 0; mip < mips; mip++) {
+				for (int tileY = (y0 >> mip) / VIRTUAL_TILE_SIZE; tileY <= (y1 >> mip) / VIRTUAL_TILE_SIZE; tileY++) {
+					for (int tileX = (x0 >> mip) / VIRTUAL_TILE_SIZE; tileX <= (x1 >> mip) / VIRTUAL_TILE_SIZE; tileX++) {
+						VirtualTextureTileKey key = new VirtualTextureTileKey(generation, mip, tileX, tileY);
+						if (cache.isResident(key) && overlap.add(key)) {
+							perMip[mip]++;
+							any = true;
+							tilesBySprite.merge(sprite.contents().name().toString(), 1, Integer::sum);
+						}
+					}
+				}
+			}
+			if (any) {
+				spritesWithTiles++;
+			}
+		}
+		long bytesPerTile = cache.size() == 0 ? 0L : cache.usedBytes() / cache.size();
+		StringBuilder mipText = new StringBuilder();
+		for (int mip = 0; mip < mips; mip++) {
+			if (perMip[mip] > 0) {
+				mipText.append(" mip").append(mip).append('=').append(perMip[mip]);
+			}
+		}
+		String top = tilesBySprite.entrySet().stream()
+			.sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+			.limit(12)
+			.map(entry -> entry.getKey() + "=" + entry.getValue())
+			.collect(java.util.stream.Collectors.joining(", "));
+		return List.of(
+			"Near/virtual overlap: " + spritesWithTiles + " of " + residentSprites.size()
+				+ " near-resident sprites also have virtual tiles; " + overlap.size() + " of "
+				+ cache.size() + " resident virtual tiles overlap them (about "
+				+ overlap.size() * bytesPerTile / (1024 * 1024) + " MiB of "
+				+ cache.usedBytes() / (1024 * 1024) + " MiB used);" + mipText,
+			"Top overlapping sprites (tiles): " + top
 		);
 	}
 
@@ -2259,6 +2331,8 @@ public final class AtlasRuntimeState {
 				throw exception;
 			}
 		}
+		long coldStart = System.nanoTime();
+		AtlasStream.LOGGER.info("Cold low-atlas build started (no disk cache); {}", coldHeap());
 		CompletableFuture<IrisPbrAtlasReducer.Images> pbrFuture = null;
 		NativeImage atlas = new NativeImage(layout.width(), layout.height(), true);
 		mipLevels.add(atlas);
@@ -2285,10 +2359,14 @@ public final class AtlasRuntimeState {
 			}
 			if (reducePbr && !preserveOriginalLayout) {
 				pbrFuture = CompletableFuture.supplyAsync(() -> {
+					long pbrStart = System.nanoTime();
 					try {
-						return IrisPbrAtlasReducer.buildRepacked(
+						IrisPbrAtlasReducer.Images built = IrisPbrAtlasReducer.buildRepacked(
 							resourceManager, regions, layout, lowMipLevelCount, buildGeneration
 						);
+						AtlasStream.LOGGER.info("Cold low-atlas build: PBR reduction took {} ms; {}",
+							(System.nanoTime() - pbrStart) / 1_000_000L, coldHeap());
+						return built;
 					} catch (IOException exception) {
 						throw new java.io.UncheckedIOException(exception);
 					}
@@ -2367,10 +2445,16 @@ public final class AtlasRuntimeState {
 			if (AtlasStreamClient.getConfig().debugTintLowResolution()) {
 				mipLevels.forEach(AtlasRuntimeState::tintMagenta);
 			}
+			AtlasStream.LOGGER.info("Cold low-atlas build: sprites and mips done at {} ms; {}",
+				(System.nanoTime() - coldStart) / 1_000_000L, coldHeap());
 			IrisPbrAtlasReducer.Images pbrImages = null;
 			if (pbrFuture != null) {
+				long pbrWaitStart = System.nanoTime();
 				try {
 					pbrImages = pbrFuture.join();
+					AtlasStream.LOGGER.info("Cold low-atlas build: waited {} ms for PBR reduction; done at {} ms; {}",
+						(System.nanoTime() - pbrWaitStart) / 1_000_000L,
+						(System.nanoTime() - coldStart) / 1_000_000L, coldHeap());
 				} catch (java.util.concurrent.CompletionException exception) {
 					if (exception.getCause() instanceof BuildCancelledException cancelled) {
 						throw cancelled;
@@ -2395,7 +2479,12 @@ public final class AtlasRuntimeState {
 			);
 			if (cacheKey != null) {
 				checkBuildCurrent(buildGeneration);
+				long storeStart = System.nanoTime();
 				ReducedAtlasCache.store(cacheKey, mipLevels, pbrImages);
+				AtlasStream.LOGGER.info("Cold low-atlas build: disk cache write {} ms; {}",
+					(System.nanoTime() - storeStart) / 1_000_000L, coldHeap());
+				AtlasStream.LOGGER.info("Cold low-atlas build total {} ms",
+					(System.nanoTime() - coldStart) / 1_000_000L);
 			}
 			return new LowAtlasImage(
 				mipLevels,
@@ -3381,6 +3470,57 @@ public final class AtlasRuntimeState {
 				update.animation().lastSubFrame = update.subFrame();
 			}
 		}
+	}
+
+	public static List<String> animationDebugLines(TextureAtlas atlas, TextureAtlasSprite sprite) {
+		if (!sprite.isAnimated()) {
+			throw new IllegalArgumentException("Sprite is not animated: " + sprite.contents().name());
+		}
+		var accessor = (TextureAtlasAccessor) atlas;
+		int stateIndex = 0;
+		SpriteContents.AnimationState state = null;
+		for (TextureAtlasSprite candidate : accessor.atlasStream$getSprites()) {
+			if (!candidate.isAnimated()) {
+				continue;
+			}
+			if (stateIndex >= accessor.atlasStream$getAnimatedTextureStates().size()) {
+				throw new IllegalStateException("Fewer animation states than animated sprites");
+			}
+			if (candidate == sprite) {
+				state = accessor.atlasStream$getAnimatedTextureStates().get(stateIndex);
+				break;
+			}
+			stateIndex++;
+		}
+		if (state == null) {
+			throw new IllegalStateException("Sprite animation state is unavailable");
+		}
+		String name = sprite.contents().name().toString();
+		AnimatedSpriteData animation = animatedSprites.stream()
+			.filter(candidate -> candidate.region().identifier().equals(sprite.contents().name()))
+			.findFirst().orElse(null);
+		var stateAccessor = (SpriteAnimationStateAccessor) state;
+		List<String> lines = new ArrayList<>();
+		lines.add(name + ": vanilla frame=" + stateAccessor.atlasStream$getFrame()
+			+ ", subframe=" + stateAccessor.atlasStream$getSubFrame()
+			+ ", streamed=" + spriteFrames.get(name)
+			+ ", low atlas=" + (animation == null ? "missing" : "frame position " + animation.lastFramePosition));
+		NearAtlas near = nearAtlas;
+		lines.add(near == null ? "Near: inactive" : near.animationDebugLine(sprite));
+		Map<String, Integer> frames = new java.util.TreeMap<>();
+		int preparing = 0;
+		for (var entry : animatedTiles.entrySet()) {
+			int index = entry.getValue().names().indexOf(name);
+			if (index >= 0) {
+				frames.merge(String.valueOf(entry.getValue().frames()[index]), 1, Integer::sum);
+				if (preparingTiles.containsKey(entry.getKey())) {
+					preparing++;
+				}
+			}
+		}
+		lines.add("Virtual tiles: active=" + activeAnimatedSprites.contains(name)
+			+ ", recorded frames=" + frames + ", preparing=" + preparing);
+		return lines;
 	}
 
 	private static List<NativeImage> blendMipLevels(
