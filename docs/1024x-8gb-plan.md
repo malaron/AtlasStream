@@ -21,7 +21,32 @@ patch a specific shaderpack. Keep source normal and specular maps intact and
 preserve the existing PBR appearance. Ask for a full restart when testing a
 new build.
 
-## Current evidence
+## Status, 2026-11-29
+
+Done (details and measurements are in the sections below, kept for reference):
+
+- PBR kept vanilla; only albedo is reduced.
+- Near atlas slot scaling: per-sprite 1/2, 1/4 and 1/8 slots by distance
+  (8/14/28 blocks), with the slot-free and fragmentation bugs fixed.
+- Parallel mip generation: 50 s to 10 s, warm reload about 100 s to 28 s.
+- Iris portal animation freeze fixed.
+- VRAM budget: near atlas capped to 25% of GPU memory (NVIDIA detection) with
+  adaptive thresholds; Iris virtual cache cut from 768 to 256 MiB. javaw on the
+  5080 with an 8 GiB budget: 8.9 GiB to 6.1 GiB.
+- Rejected after measuring: low-atlas shadow pass (no gain), larger atlases,
+  mip tiering without slot scaling.
+
+Open:
+
+- Laptop loading hang (waiting for the user's friend's log).
+- Bounded decode during pack loading (step 2 below), PBR reduction time (about 8 s).
+- Heap exhaustion after switching shaders off and reloading.
+- Real 8 GiB hardware measurement (steps 1 and 6).
+- Frame spikes of 1 s or more, cause unknown; POM cost is pack-side.
+- Pinned: smaller far normal/specular (about 500-600 MiB; needs a shader change).
+- Steps 3 and 5 (virtual terrain path, retiring the near atlas) are not started.
+
+## Current evidence (completed measurements, for reference)
 
 These are observations, not estimates of an 8 GiB laptop's peak:
 
