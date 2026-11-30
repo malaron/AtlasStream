@@ -52,6 +52,11 @@ public final class LodPerformanceStats {
 	private static long tileBuilt;
 	private static long tileUploaded;
 	private static final List<Long> FRAME_NANOS = new ArrayList<>();
+	private static final List<SlowFrame> SLOW_FRAMES = new ArrayList<>();
+	private static final long SLOW_FRAME_THRESHOLD_NANOS = 50_000_000L;
+	private static final int MAX_SLOW_FRAMES = 10;
+	private static final ThreadLocal<FrameWork> ACTIVE_FRAME = new ThreadLocal<>();
+	private static long slowFrameCount;
 
 	static {
 		for (SectionLod lod : SectionLod.values()) {
@@ -104,6 +109,8 @@ public final class LodPerformanceStats {
 		tileBuilt = 0;
 		tileUploaded = 0;
 		FRAME_NANOS.clear();
+		SLOW_FRAMES.clear();
+		slowFrameCount = 0;
 		sampleStartNanos = System.nanoTime();
 		recording = true;
 	}
@@ -116,6 +123,14 @@ public final class LodPerformanceStats {
 		return 30;
 	}
 
+	public static void beginFrame() {
+		if (recording) {
+			ACTIVE_FRAME.set(new FrameWork(System.nanoTime()));
+		} else {
+			ACTIVE_FRAME.remove();
+		}
+	}
+
 	public static synchronized void recordFilter(
 		long elapsedNanos,
 		int highSectionCount,
@@ -126,6 +141,10 @@ public final class LodPerformanceStats {
 		}
 		filterNanos += elapsedNanos;
 		filterCalls++;
+		FrameWork frame = ACTIVE_FRAME.get();
+		if (frame != null) {
+			frame.filterNanos += elapsedNanos;
+		}
 		Metrics activePrepare = ACTIVE_PREPARE.get();
 		if (activePrepare != null) {
 			activePrepare.filterNanosDuringPrepare += elapsedNanos;
@@ -162,6 +181,10 @@ public final class LodPerformanceStats {
 		if (recording) {
 			animationBlendNanos += elapsedNanos;
 			animationBlendRequests++;
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.animationBlendNanos += elapsedNanos;
+			}
 		}
 	}
 
@@ -176,6 +199,10 @@ public final class LodPerformanceStats {
 			nearRefreshNanos += elapsedNanos;
 			nearRefreshCalls++;
 			nearRefreshPeakNanos = Math.max(nearRefreshPeakNanos, elapsedNanos);
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.nearRefreshNanos += elapsedNanos;
+			}
 		}
 	}
 
@@ -184,6 +211,11 @@ public final class LodPerformanceStats {
 			nearPressureNanos += elapsedNanos;
 			nearPressureCalls++;
 			nearPressureEvictions += evictions;
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.nearPressureNanos += elapsedNanos;
+				frame.nearPressureEvictions += evictions;
+			}
 		}
 	}
 
@@ -192,6 +224,10 @@ public final class LodPerformanceStats {
 			nearPrepareNanos += elapsedNanos;
 			nearPrepareCalls++;
 			nearPreparePeakNanos = Math.max(nearPreparePeakNanos, elapsedNanos);
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.nearPrepareNanos += elapsedNanos;
+			}
 		}
 	}
 
@@ -199,6 +235,11 @@ public final class LodPerformanceStats {
 		if (recording) {
 			nearDecommittedPages += pages;
 			nearDecommitCalls += calls;
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.nearDecommittedPages += pages;
+				frame.nearDecommitCalls += calls;
+			}
 		}
 	}
 
@@ -207,6 +248,10 @@ public final class LodPerformanceStats {
 			nearUploadNanos += elapsedNanos;
 			nearUploadCalls++;
 			nearUploadPeakNanos = Math.max(nearUploadPeakNanos, elapsedNanos);
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.nearUploadNanos += elapsedNanos;
+			}
 		}
 	}
 
@@ -215,6 +260,10 @@ public final class LodPerformanceStats {
 			irisSamplerRefreshNanos += elapsedNanos;
 			irisSamplerRefreshCalls++;
 			irisSamplerRefreshPeakNanos = Math.max(irisSamplerRefreshPeakNanos, elapsedNanos);
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.irisSamplerRefreshNanos += elapsedNanos;
+			}
 		}
 	}
 
@@ -235,12 +284,31 @@ public final class LodPerformanceStats {
 			batchClearNanos += elapsedNanos;
 			batchClearCalls++;
 			batchClearRegions += regionCount;
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.batchClearNanos += elapsedNanos;
+				frame.batchClearRegions += regionCount;
+			}
 		}
 	}
 
 	public static synchronized void recordFrame(long elapsedNanos) {
+		FrameWork work = ACTIVE_FRAME.get();
+		ACTIVE_FRAME.remove();
 		if (recording) {
 			FRAME_NANOS.add(elapsedNanos);
+			if (work != null && elapsedNanos >= SLOW_FRAME_THRESHOLD_NANOS) {
+				slowFrameCount++;
+				SLOW_FRAMES.add(new SlowFrame(
+					work.startedNanos - sampleStartNanos,
+					elapsedNanos,
+					work
+				));
+				SLOW_FRAMES.sort(Comparator.comparingLong(SlowFrame::elapsedNanos).reversed());
+				if (SLOW_FRAMES.size() > MAX_SLOW_FRAMES) {
+					SLOW_FRAMES.removeLast();
+				}
+			}
 		}
 	}
 
@@ -383,6 +451,7 @@ public final class LodPerformanceStats {
 			batchClearRegions
 		));
 		appendFrameTiming(lines, seconds);
+		appendSlowFrames(lines);
 		lines.add("Render-thread timings can include driver waits; they exclude GPU execution and other world-render work.");
 		return List.copyOf(lines);
 	}
@@ -413,6 +482,64 @@ public final class LodPerformanceStats {
 
 	private static double toMilliseconds(long nanos) {
 		return nanos / 1_000_000.0;
+	}
+
+	private static void appendSlowFrames(List<String> lines) {
+		if (SLOW_FRAMES.isEmpty()) {
+			lines.add("Slow frames >50 ms: none");
+			return;
+		}
+		lines.add(String.format(
+			Locale.ROOT,
+			"Slow frames >50 ms: %d captured; top %d shown (component timings may overlap)",
+			slowFrameCount, SLOW_FRAMES.size()
+		));
+		for (SlowFrame frame : SLOW_FRAMES) {
+			lines.add(String.format(
+				Locale.ROOT,
+				"  +%.1f s: %.1f ms; near refresh %.1f, pressure %.1f ms/%d evictions, "
+					+ "sprite start %.1f ms, upload %.1f ms, Iris sampler %.1f ms, "
+					+ "decommit %d pages/%d calls, batch clear %.1f ms/%d regions, "
+					+ "filter %.1f ms, animation %.1f ms",
+				toMilliseconds(frame.offsetNanos()),
+				toMilliseconds(frame.elapsedNanos()),
+				toMilliseconds(frame.work().nearRefreshNanos),
+				toMilliseconds(frame.work().nearPressureNanos),
+				frame.work().nearPressureEvictions,
+				toMilliseconds(frame.work().nearPrepareNanos),
+				toMilliseconds(frame.work().nearUploadNanos),
+				toMilliseconds(frame.work().irisSamplerRefreshNanos),
+				frame.work().nearDecommittedPages,
+				frame.work().nearDecommitCalls,
+				toMilliseconds(frame.work().batchClearNanos),
+				frame.work().batchClearRegions,
+				toMilliseconds(frame.work().filterNanos),
+				toMilliseconds(frame.work().animationBlendNanos)
+			));
+		}
+	}
+
+	private record SlowFrame(long offsetNanos, long elapsedNanos, FrameWork work) {
+	}
+
+	private static final class FrameWork {
+		private final long startedNanos;
+		private long filterNanos;
+		private long animationBlendNanos;
+		private long nearRefreshNanos;
+		private long nearPressureNanos;
+		private long nearPressureEvictions;
+		private long nearDecommittedPages;
+		private long nearDecommitCalls;
+		private long nearPrepareNanos;
+		private long nearUploadNanos;
+		private long irisSamplerRefreshNanos;
+		private long batchClearNanos;
+		private long batchClearRegions;
+
+		private FrameWork(long startedNanos) {
+			this.startedNanos = startedNanos;
+		}
 	}
 
 	private static final class Metrics {

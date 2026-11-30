@@ -35,25 +35,26 @@ Done (details and measurements are in the sections below, kept for reference):
   5080 with an 8 GiB budget: 8.9 GiB to 6.1 GiB.
 - Rejected after measuring: low-atlas shadow pass (no gain), larger atlases,
   mip tiering without slot scaling.
+- Shader-off reload heap issue: bounded PBR source cache prevented the previous
+  5.1 GiB retained `int[]` growth; repeat reload completed without crashing.
+  Follow-up LRU reduced the user's observed pause to about one second.
 
 Open:
 
 - Laptop loading hang (waiting for the user's friend's log).
 - Bounded decode during pack loading (step 2 below), PBR reduction time (about 8 s).
-- Heap exhaustion after switching shaders off: bounded PBR source cache prevents
-  the large retained `int[]` set and one reload completed without crashing, but
-  it nearly froze. Follow-up LRU reuse optimization is awaiting a repeat test.
+- Frame spikes of 1 s or more, cause unknown; per-frame subsystem diagnostics
+  are implemented and awaiting a capture.
 - Real 8 GiB hardware measurement (steps 1 and 6).
-- Frame spikes of 1 s or more, cause unknown; POM cost is pack-side.
 - Pinned: smaller far normal/specular (about 500-600 MiB; needs a shader change).
 - Steps 3 and 5 (virtual terrain path, retiring the near atlas) are not started.
 
 Next tasks, in order (not started unless noted):
 
-1. Heap exhaustion after switching shaders off and reloading: verify the bounded
-   PBR source cache under reload; investigate the near-freeze if it persists.
-2. Frame spikes of 1 s or more: log slow frames with the rescale, upload and
-   eviction counts around them, then catch one.
+1. Frame spikes of 1 s or more: use the new slow-frame report to correlate
+   rescale, upload and eviction work with the longest frames.
+2. Bounded PBR cache reload: no crash and memory stayed bounded; confirm visual
+   correctness and watch whether the approximately one-second pause persists.
 3. Bounded decoding during pack loading (step 2 below); wait for the laptop log.
 4. A fallback budget for AMD and Intel GPUs, where memory detection is unavailable
    and the 4096 MiB config budget is too high for 8 GiB cards.
@@ -75,8 +76,17 @@ without crashing. Immediately afterward, heap use was 5.2 GiB and `int[]` was
 user experienced a prolonged 0-FPS freeze before recovery. Repeated virtual
 PBR source-geometry warnings for the same sprites suggest the bounded cache
 was rebuilding evicted sources too often. A follow-up added access-order LRU
-touching and bulk pixel access to reduce that churn; it still needs an in-game
-reload test.
+touching and bulk pixel access to reduce that churn. On the follow-up shader-off
+reload, the user reported only about one second at 0 FPS, then recovery. Heap
+after a collection was 1.6 GiB and `int[]` was 384 MiB. The reload completed
+without crashing; repeated source-geometry warnings remain, so rebuild churn
+and visual correctness are still being checked.
+
+The frame-timing report now retains the ten slowest frames over 50 ms and prints
+near refresh/pressure/evictions, sprite preparation, uploads, Iris sampler
+refresh, decommits, Sodium batch clears, filtering and animation timing for each.
+This should distinguish AtlasStream work from untracked render, driver or GC
+stalls; it has not yet been captured in game.
 
 ## Current evidence (completed measurements, for reference)
 
