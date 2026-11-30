@@ -1651,6 +1651,25 @@ public final class NearAtlas implements AutoCloseable {
 		if (missing.size() > limit) {
 			lines.add("  " + (missing.size() - limit) + " additional missing sprites omitted.");
 		}
+		List<TextureAtlasSprite> shrunk = new ArrayList<>();
+		for (TextureAtlasSprite sprite : recorded) {
+			Geometry g = resident.get(sprite);
+			if (g != null && g.shift > 0) {
+				shrunk.add(sprite);
+			}
+		}
+		shrunk.sort(java.util.Comparator.comparing(sprite -> sprite.contents().name().toString()));
+		if (!shrunk.isEmpty()) {
+			lines.add("  " + shrunk.size() + " resident sprites are in reduced slots (pressure thresholds x"
+				+ String.format(java.util.Locale.ROOT, "%.2f", pressureScale) + "):");
+			for (int i = 0; i < Math.min(shrunk.size(), 20); i++) {
+				TextureAtlasSprite sprite = shrunk.get(i);
+				Geometry g = resident.get(sprite);
+				lines.add("  " + sprite.contents().name() + ": slot " + g.slotW + "x" + g.slotH + ", 1/" + (1 << g.shift)
+					+ " size, distance " + formatDistance(distanceOf(sprite))
+					+ (preferredSprites.contains(sprite) ? ", preferred" : ""));
+			}
+		}
 		return lines;
 	}
 
