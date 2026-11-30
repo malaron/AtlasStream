@@ -54,6 +54,8 @@ public final class SodiumTerrainIntegration {
 	private static final AtomicBoolean LOW_ATLAS_BINDING_LOGGED = new AtomicBoolean();
 	private static final AtomicBoolean SECTION_SPLIT_LOGGED = new AtomicBoolean();
 	private static volatile Method irisPackInUseMethod;
+	private static volatile Method irisShadowStateMethod;
+	private static final boolean SHADOW_LOW_ATLAS = Boolean.getBoolean("atlasstream.shadowLowAtlas");
 	private static volatile Field irisActiveProgramSamplersField;
 	private static volatile Method irisProgramSamplersUpdateMethod;
 	private static final Set<Object> SPLIT_PASSES =
@@ -140,6 +142,30 @@ public final class SodiumTerrainIntegration {
 			return;
 		}
 		boolean irisFixedTilePass = false;
+		boolean irisShadowLowPass = SHADOW_LOW_ATLAS
+			&& distancePreview
+			&& isIrisShaderPackInUse()
+			&& AtlasRuntimeState.isNearAtlasActive()
+			&& isRenderingIrisShadows();
+		if (irisShadowLowPass) {
+			// Shadows only need coverage, so the whole pass uses the reduced atlas and skips the per-distance split.
+			if (SPLIT_PASSES.remove(terrainRenderPass)) {
+				clearCachedBatches(renderLists, terrainRenderPass);
+				prepare(renderer, renderLists, cameraTransform, translucentSorting);
+			}
+			ACTIVE_LOD.set(SectionLod.LOW_RESOLUTION);
+			TRANSLUCENT_PASS.set(translucent);
+			try {
+				refreshIrisPbrSamplers();
+				arguments[1] = renderLists;
+				invoke(renderMethod, renderer, arguments);
+			} finally {
+				ACTIVE_LOD.remove();
+				TRANSLUCENT_PASS.remove();
+				refreshIrisPbrSamplers();
+			}
+			return;
+		}
 		boolean irisLowOnlyPass = distancePreview
 			&& isIrisShaderPackInUse()
 			&& !AtlasRuntimeState.isNearAtlasActive();
@@ -399,6 +425,23 @@ public final class SodiumTerrainIntegration {
 			Class<?> irisClass = Class.forName("net.irisshaders.iris.Iris", false, SodiumTerrainIntegration.class.getClassLoader());
 			Object config = irisClass.getMethod("getIrisConfig").invoke(null);
 			return config != null && (boolean) config.getClass().getMethod("areShadersEnabled").invoke(config);
+		} catch (ReflectiveOperationException | RuntimeException exception) {
+			return false;
+		}
+	}
+
+	private static boolean isRenderingIrisShadows() {
+		try {
+			Method method = irisShadowStateMethod;
+			if (method == null) {
+				method = Class.forName(
+					"net.irisshaders.iris.shadows.ShadowRenderingState",
+					false,
+					SodiumTerrainIntegration.class.getClassLoader()
+				).getMethod("areShadowsCurrentlyBeingRendered");
+				irisShadowStateMethod = method;
+			}
+			return (boolean) method.invoke(null);
 		} catch (ReflectiveOperationException | RuntimeException exception) {
 			return false;
 		}
