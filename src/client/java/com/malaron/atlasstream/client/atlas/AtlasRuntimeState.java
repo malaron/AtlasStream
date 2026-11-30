@@ -65,7 +65,7 @@ import net.minecraft.server.packs.resources.ResourceManager;
 public final class AtlasRuntimeState {
 	private static final int VIRTUAL_TILE_SIZE = 128;
 	private static final long IRIS_VIRTUAL_CACHE_BUDGET_BYTES =
-		Long.getLong("atlasstream.irisVirtualCacheMiB", 768L) * 1024 * 1024;
+		Long.getLong("atlasstream.irisVirtualCacheMiB", 256L) * 1024 * 1024;
 	private static final long MAX_PREVIEW_BYTES = 2048L * 1024 * 1024;
 	private static final long MAX_ANIMATION_BLEND_CACHE_BYTES = 32L * 1024 * 1024;
 	private static final AnimationBlendCache<AnimationBlendKey, List<NativeImage>> animationBlendCache =
