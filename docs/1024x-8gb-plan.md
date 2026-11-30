@@ -215,6 +215,24 @@ Near atlas held 3.5-3.9 GiB at the 4096 MiB budget (about 98% 1088x1088 slots).
 - Pinned: far normal/specular could use a default instead of stored detail (about
   500-600 MiB), but all three layers share one remapped UV, so it needs a shader
   change and alters PBR at range.
+- A 1/8 tier (`nearMip2Blocks`, beyond 28 blocks) was added; the remap entry gained
+  a 13th row bit. Packed mud brightening at transitions is vanilla mip behavior
+  (stored mip averages rise about 1-2 per level), not a bug.
+- Total VRAM accounting (javaw 8.9 GiB on the 5080): near atlas about 2.0 GiB,
+  virtual cache 0.75, animation frames 0.37, ordinary textures 0.57, and about
+  5 GiB not visible to the mod (shader targets, shadow maps, Sodium). About 1.4 GiB
+  of the near atlas is full-size sprites within 4 blocks that cannot shrink.
+- Near atlas budget is now the smaller of `highResolutionCacheMiB` and 25% of GPU
+  memory (`vramBudgetFraction`; NVIDIA detection, `-Datlasstream.vramMiB` overrides
+  it for testing). Over budget, the distance thresholds scale down to x0.30.
+  `/atlasstream cache` reports budget, GPU size and the threshold scale.
+- Iris virtual cache default cut from 768 to 256 MiB (`irisVirtualCacheMiB`): no
+  visible blur; most of its tiles duplicated near-resident sprites. javaw 8.9 to
+  7.1 GiB with both changes, simulating an 8 GiB card.
+- POM is the main FPS swing (13-60): off or self shadow off is much smoother.
+  The mod only rewrites POM texture samples, so a distance cutoff would mean
+  patching each pack's own parallax code. Not attempted.
+- Not verified on a real 8 GiB GPU.
 
 ## 1. Establish comparable baselines
 
