@@ -75,7 +75,8 @@ public final class AtlasRuntimeState {
 	private static int animatedTileFailuresLogged;
 	private static final int MAX_TILE_KEYS_PER_TICK = 512;
 	private static final int MAX_TILE_UPLOADS_PER_TICK = 4;
-	private static final long MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK = 5_000_000L;
+	private static final long MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK = 2_000_000L;
+	private static final long MAX_TILE_UPLOAD_TIME_NANOS_PER_FRAME = 1_500_000L;
 	private static final AtomicBoolean BUILDING = new AtomicBoolean();
 	private static final AtomicLong BUILD_SERIAL = new AtomicLong();
 	private static volatile long activeBuildSerial;
@@ -1113,8 +1114,9 @@ public final class AtlasRuntimeState {
 
 	private static final java.util.LinkedHashMap<VirtualTextureTileKey, PreparedTile> loadingTiles =
 		new java.util.LinkedHashMap<>();
-	private static final int MAX_TILES_LOADING = 192;
-	private static final int MAX_TILE_UPLOADS_PER_FRAME_TICK = 128;
+	private static final int MAX_TILES_LOADING = 128;
+	private static final int MAX_TILE_UPLOADS_PER_FRAME_TICK = 16;
+	private static final int MAX_TILE_UPLOADS_PER_FRAME = 6;
 
 	// New tiles are built on worker threads in distance order; the render thread only writes finished ones.
 	private static void submitPendingTiles(VirtualTextureGpuCache cache, VirtualTextureTileBuilder builder) {
@@ -1219,14 +1221,22 @@ public final class AtlasRuntimeState {
 		}
 	}
 
-	private static void uploadLoadedTiles(VirtualTextureGpuCache cache) {
+	// Finished tiles are also written a few at a time every frame; bursts on the 20 Hz tick back the driver up.
+	public static synchronized void serviceTileUploadsEachFrame() {
+		VirtualTextureGpuCache cache = virtualTextureGpuCache;
+		if (cache != null && !loadingTiles.isEmpty()) {
+			uploadLoadedTiles(cache, MAX_TILE_UPLOADS_PER_FRAME, MAX_TILE_UPLOAD_TIME_NANOS_PER_FRAME);
+		}
+	}
+
+	private static void uploadLoadedTiles(VirtualTextureGpuCache cache, int maxUploads, long budgetNanos) {
 		long start = System.nanoTime();
 		int uploads = 0;
 		boolean budgetLimited = false;
 		java.util.Iterator<java.util.Map.Entry<VirtualTextureTileKey, PreparedTile>> iterator =
 			loadingTiles.entrySet().iterator();
-		while (iterator.hasNext() && uploads < MAX_TILE_UPLOADS_PER_FRAME_TICK) {
-			if (uploads > 0 && System.nanoTime() - start >= MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK) {
+		while (iterator.hasNext() && uploads < maxUploads) {
+			if (uploads > 0 && System.nanoTime() - start >= budgetNanos) {
 				budgetLimited = true;
 				break;
 			}
@@ -1266,7 +1276,7 @@ public final class AtlasRuntimeState {
 				}
 			}
 			LodPerformanceStats.recordTileUploadTick(
-				System.nanoTime() - start, budgetLimited || uploads >= MAX_TILE_UPLOADS_PER_FRAME_TICK, waiting
+				System.nanoTime() - start, budgetLimited || uploads >= maxUploads, waiting
 			);
 		}
 	}
@@ -1607,7 +1617,7 @@ public final class AtlasRuntimeState {
 		VirtualTextureGpuCache streamCache = virtualTextureGpuCache;
 		VirtualTextureTileBuilder streamBuilder = virtualTextureTileBuilder;
 		if (streamCache != null && streamBuilder != null) {
-			uploadLoadedTiles(streamCache);
+			uploadLoadedTiles(streamCache, MAX_TILE_UPLOADS_PER_FRAME_TICK, MAX_TILE_UPLOAD_TIME_NANOS_PER_TICK);
 			submitPendingTiles(streamCache, streamBuilder);
 		}
 		VirtualTextureGpuCache animatedCache = virtualTextureGpuCache;
