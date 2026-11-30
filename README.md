@@ -40,6 +40,11 @@ It reduces the VRAM used by oversized block-texture atlases by:
 
 Compatibility notes and known issues are tracked in [BUGS.md](./BUGS.md).
 
+> **AMD and Intel GPU users:** AtlasStream can only detect VRAM on NVIDIA GPUs.
+> Elsewhere the near-atlas budget is just `highResolutionCacheMiB` (default
+> 1024 MiB), so set it, or `-Datlasstream.vramMiB`, to suit your card. See
+> [GPU memory detection and VRAM budget](#gpu-memory-detection-and-vram-budget).
+
 ## Quick start
 
 1. Install the AtlasStream JAR with Fabric API. Add Sodium for distance-based
@@ -49,7 +54,8 @@ Compatibility notes and known issues are tracked in [BUGS.md](./BUGS.md).
    `/atlasstream preview-distance`.
 4. Open the Mod Menu configuration screen to set:
    - high-resolution distance,
-   - cache budget,
+   - cache budget (AMD/Intel users: see the
+     [VRAM budget note](#gpu-memory-detection-and-vram-budget)),
    - low-atlas target resolution.
 5. Use F3+T after changing a setting that affects atlas construction.
 6. Use `/atlasstream vram`, `/atlasstream cache`, and `/atlasstream near-debug`
@@ -278,7 +284,7 @@ targetResolution=64
 |---|---:|---|
 | `highResolutionDistance` | 128 blocks | Distance at which nearby textures use full resolution. The UI shows chunks; `0` disables near textures. |
 | `hysteresis` | 16 blocks | Dead band before switching back between near and far detail. |
-| `highResolutionCacheMiB` | 1024 MiB | Tile-cache limit without Iris; soft near-atlas budget with Iris. Allowed range: 64–16384 MiB. |
+| `highResolutionCacheMiB` | 1024 MiB | Tile-cache limit without Iris; soft near-atlas budget with Iris. Capped to 25% of GPU memory on NVIDIA; on AMD/Intel it is the only cap ([details](#gpu-memory-detection-and-vram-budget)). Allowed range: 64–16384 MiB. |
 | `diskCacheMiB` | 6144 MiB | Shared disk budget for reduced atlases and processed tiles. `0` disables new cache writes. Maximum: 65536 MiB. |
 | `targetResolution` | 64 | Maximum low-atlas sprite dimension: 16, 32, 64, 128 or 256. Smaller sprites are not upscaled. |
 | `debugTintLowResolution` | false | Tints low-resolution terrain magenta for comparison. |
@@ -312,7 +318,9 @@ Without Iris, the cache limit bounds the GPU tile cache, subject to atlas and
 GPU size limits. With Iris, it is a soft target: the current working set may
 temporarily exceed it.
 
-#### GPU memory detection and VRAM budget
+</details>
+
+### GPU memory detection and VRAM budget
 
 With Iris, the near atlas is also capped to 25% of the GPU's dedicated memory,
 or `highResolutionCacheMiB` if that is smaller. Dedicated memory is read through
@@ -327,8 +335,6 @@ JVM properties (add to the launcher's JVM arguments):
 |---|---|
 | `-Datlasstream.vramMiB=8192` | Overrides detected GPU memory, in MiB. Also useful to simulate an 8 GiB card on a larger GPU. |
 | `-Datlasstream.vramBudgetFraction=0.25` | Share of GPU memory used for the near-atlas cap. Lower values are a stress setting. |
-
-</details>
 
 ## Commands
 
