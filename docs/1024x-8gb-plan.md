@@ -85,8 +85,12 @@ and visual correctness are still being checked.
 The frame-timing report now retains the ten slowest frames over 50 ms and prints
 near refresh/pressure/evictions, sprite preparation, uploads, Iris sampler
 refresh, decommits, Sodium batch clears, filtering and animation timing for each.
-This should distinguish AtlasStream work from untracked render, driver or GC
-stalls; it has not yet been captured in game.
+One 30-second sample reported 41.8 FPS, avg 13.98 ms, p95 21.97 ms and max
+94.69 ms; 9 frames exceeded 50 ms. None overlapped meaningful AtlasStream work
+(near refresh peak 38.4 ms, pressure 2.2 ms total, 2 evictions; upload peak
+9.5 ms). No 1-second spike occurred, so the rare stalls remain uncaught. The
+first report mislabeled offsets in milliseconds as seconds; corrected before
+the next capture.
 
 ## Current evidence (completed measurements, for reference)
 
