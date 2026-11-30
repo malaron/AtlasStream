@@ -379,6 +379,10 @@ public final class LodPerformanceStats {
 				tileUploadBudgetTicks++;
 			}
 			tileUploadWaiting += waiting;
+			FrameWork frame = ACTIVE_FRAME.get();
+			if (frame != null) {
+				frame.tileUploadNanos += nanos;
+			}
 		}
 	}
 
@@ -524,7 +528,7 @@ public final class LodPerformanceStats {
 				"  +%.1f s: %.1f ms; near refresh %.1f, pressure %.1f ms/%d evictions, "
 					+ "sprite start %.1f ms, upload %.1f ms, Iris sampler %.1f ms, "
 					+ "decommit %d pages/%d calls, batch clear %.1f ms/%d regions, "
-					+ "filter %.1f ms, animation %.1f ms",
+					+ "filter %.1f ms, animation %.1f ms, tile upload %.1f ms",
 				frame.offsetNanos() / 1_000_000_000.0,
 				toMilliseconds(frame.elapsedNanos()),
 				toMilliseconds(frame.work().nearRefreshNanos),
@@ -538,7 +542,8 @@ public final class LodPerformanceStats {
 				toMilliseconds(frame.work().batchClearNanos),
 				frame.work().batchClearRegions,
 				toMilliseconds(frame.work().filterNanos),
-				toMilliseconds(frame.work().animationBlendNanos)
+				toMilliseconds(frame.work().animationBlendNanos),
+				toMilliseconds(frame.work().tileUploadNanos)
 			));
 		}
 	}
@@ -557,6 +562,7 @@ public final class LodPerformanceStats {
 		private long nearDecommitCalls;
 		private long nearPrepareNanos;
 		private long nearUploadNanos;
+		private long tileUploadNanos;
 		private long irisSamplerRefreshNanos;
 		private long batchClearNanos;
 		private long batchClearRegions;
