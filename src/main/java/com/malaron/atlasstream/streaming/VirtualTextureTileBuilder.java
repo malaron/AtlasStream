@@ -157,11 +157,14 @@ public final class VirtualTextureTileBuilder {
 		int startY = Math.max(top, originY);
 		int endX = Math.min(right, originX + tileWidth);
 		int endY = Math.min(bottom, originY + tileHeight);
+		int[] sourcePixels = image.pixels();
 		for (int atlasY = startY; atlasY < endY; atlasY++) {
 			int sourceY = Math.clamp(atlasY - contentY, 0, image.height() - 1);
 			for (int atlasX = startX; atlasX < endX; atlasX++) {
 				int sourceX = Math.clamp(atlasX - contentX, 0, image.width() - 1);
-				pixels[(atlasY - originY) * tileWidth + atlasX - originX] = image.pixel(sourceX, sourceY);
+				int sourceIndex = sourceY * image.width() + sourceX;
+				pixels[(atlasY - originY) * tileWidth + atlasX - originX] =
+					sourcePixels == null ? image.pixel(sourceX, sourceY) : sourcePixels[sourceIndex];
 			}
 		}
 	}
@@ -241,6 +244,10 @@ public final class VirtualTextureTileBuilder {
 		int height();
 
 		int pixel(int x, int y);
+
+		default int[] pixels() {
+			return null;
+		}
 	}
 
 	public record SpriteSource(

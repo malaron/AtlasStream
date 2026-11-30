@@ -40,7 +40,9 @@ Open:
 
 - Laptop loading hang (waiting for the user's friend's log).
 - Bounded decode during pack loading (step 2 below), PBR reduction time (about 8 s).
-- Heap exhaustion after switching shaders off and reloading.
+- Heap exhaustion after switching shaders off: bounded PBR source cache prevents
+  the large retained `int[]` set and one reload completed without crashing, but
+  it nearly froze. Follow-up LRU reuse optimization is awaiting a repeat test.
 - Real 8 GiB hardware measurement (steps 1 and 6).
 - Frame spikes of 1 s or more, cause unknown; POM cost is pack-side.
 - Pinned: smaller far normal/specular (about 500-600 MiB; needs a shader change).
@@ -48,8 +50,8 @@ Open:
 
 Next tasks, in order (not started unless noted):
 
-1. Heap exhaustion after switching shaders off and reloading: read the crash
-   reports and check whether the reload keeps the old and new atlases alive at once.
+1. Heap exhaustion after switching shaders off and reloading: verify the bounded
+   PBR source cache under reload; investigate the near-freeze if it persists.
 2. Frame spikes of 1 s or more: log slow frames with the rescale, upload and
    eviction counts around them, then catch one.
 3. Bounded decoding during pack loading (step 2 below); wait for the laptop log.
@@ -60,6 +62,21 @@ Next tasks, in order (not started unless noted):
 7. Cleanup: the `wt-*` bisect worktrees and the `nearMipTiering` alias.
 8. Unlikely: smaller far normal/specular (needs a shader change and reopens
    "PBR stays vanilla"), and steps 3 and 5.
+
+### Shader-off reload heap test, 2026-11-29
+
+The earlier shader-off reload reached 7.6 GiB heap use, with 5.1 GiB in live
+`int[]` arrays, then crashed with `OutOfMemoryError`. The crash report's top
+stack was Ixeris event polling, not the allocation site.
+
+With `-Datlasstream.pbrSourceCacheMiB=256` (default), a repeat reload completed
+without crashing. Immediately afterward, heap use was 5.2 GiB and `int[]` was
+304 MiB; after collection, heap use was 1.7 GiB and `int[]` was 301 MiB. The
+user experienced a prolonged 0-FPS freeze before recovery. Repeated virtual
+PBR source-geometry warnings for the same sprites suggest the bounded cache
+was rebuilding evicted sources too often. A follow-up added access-order LRU
+touching and bulk pixel access to reduce that churn; it still needs an in-game
+reload test.
 
 ## Current evidence (completed measurements, for reference)
 

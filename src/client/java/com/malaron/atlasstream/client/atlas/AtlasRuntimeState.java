@@ -3980,6 +3980,13 @@ public final class AtlasRuntimeState {
 				public int pixel(int x, int y) {
 					return getLevels()[mipLevel][y * width() + x];
 				}
+
+				@Override
+				public int[] pixels() {
+					int[] pixels = getLevels()[mipLevel];
+					LevelCache.touch(LazyPbrSpriteMips.this);
+					return pixels;
+				}
 			};
 		}
 
@@ -4012,11 +4019,14 @@ public final class AtlasRuntimeState {
 			private static final long BUDGET_BYTES =
 				Long.getLong("atlasstream.pbrSourceCacheMiB", 256L) * 1024L * 1024L;
 			private static final java.util.LinkedHashMap<LazyPbrSpriteMips, Long> LOADED =
-				new java.util.LinkedHashMap<>();
+				new java.util.LinkedHashMap<>(16, 0.75f, true);
 			private static long total;
 
 			static synchronized void add(LazyPbrSpriteMips owner, long bytes) {
-				LOADED.put(owner, bytes);
+				Long previous = LOADED.put(owner, bytes);
+				if (previous != null) {
+					total -= previous;
+				}
 				total += bytes;
 				java.util.Iterator<java.util.Map.Entry<LazyPbrSpriteMips, Long>> eldest = LOADED.entrySet().iterator();
 				while (total > BUDGET_BYTES && LOADED.size() > 1) {
@@ -4028,6 +4038,10 @@ public final class AtlasRuntimeState {
 					entry.getKey().release();
 					eldest.remove();
 				}
+			}
+
+			static synchronized void touch(LazyPbrSpriteMips owner) {
+				LOADED.get(owner);
 			}
 		}
 
