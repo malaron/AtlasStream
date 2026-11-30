@@ -3991,10 +3991,44 @@ public final class AtlasRuntimeState {
 					if (loaded == null) {
 						loaded = build();
 						levels = loaded;
+						long bytes = 0;
+						for (int[] level : loaded) {
+							bytes += (long) level.length * Integer.BYTES;
+						}
+						LevelCache.add(this, bytes);
 					}
 				}
 			}
 			return loaded;
+		}
+
+		private void release() {
+			levels = null;
+		}
+
+		// Decoded PBR sources are rebuilt from the pack on demand, so only a bounded amount stays in the Java heap.
+		// Without a bound, a large virtual cache pulls every sprite's source into memory (about 5 GiB for 1024x).
+		private static final class LevelCache {
+			private static final long BUDGET_BYTES =
+				Long.getLong("atlasstream.pbrSourceCacheMiB", 256L) * 1024L * 1024L;
+			private static final java.util.LinkedHashMap<LazyPbrSpriteMips, Long> LOADED =
+				new java.util.LinkedHashMap<>();
+			private static long total;
+
+			static synchronized void add(LazyPbrSpriteMips owner, long bytes) {
+				LOADED.put(owner, bytes);
+				total += bytes;
+				java.util.Iterator<java.util.Map.Entry<LazyPbrSpriteMips, Long>> eldest = LOADED.entrySet().iterator();
+				while (total > BUDGET_BYTES && LOADED.size() > 1) {
+					java.util.Map.Entry<LazyPbrSpriteMips, Long> entry = eldest.next();
+					if (entry.getKey() == owner) {
+						break;
+					}
+					total -= entry.getValue();
+					entry.getKey().release();
+					eldest.remove();
+				}
+			}
 		}
 
 		private int[][] build() {
