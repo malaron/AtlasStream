@@ -17,6 +17,7 @@ public abstract class MinecraftFrameTimingMixin {
 	@Inject(method = "renderFrame", at = @At("HEAD"))
 	private void atlasStream$startFrameTiming(boolean tick, CallbackInfo callback) {
 		atlasStream$frameStartNanos = LodPerformanceStats.isRecording() ? System.nanoTime() : 0;
+		LodPerformanceStats.beginFrame();
 	}
 
 	@Inject(method = "renderFrame", at = @At("RETURN"))

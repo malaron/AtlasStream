@@ -35,16 +35,62 @@ Done (details and measurements are in the sections below, kept for reference):
   5080 with an 8 GiB budget: 8.9 GiB to 6.1 GiB.
 - Rejected after measuring: low-atlas shadow pass (no gain), larger atlases,
   mip tiering without slot scaling.
+- Shader-off reload heap issue: bounded PBR source cache prevented the previous
+  5.1 GiB retained `int[]` growth; repeat reload completed without crashing.
+  Follow-up LRU reduced the user's observed pause to about one second.
 
 Open:
 
 - Laptop loading hang (waiting for the user's friend's log).
 - Bounded decode during pack loading (step 2 below), PBR reduction time (about 8 s).
-- Heap exhaustion after switching shaders off and reloading.
+- Frame spikes of 1 s or more, cause unknown; per-frame subsystem diagnostics
+  are implemented and awaiting a capture.
 - Real 8 GiB hardware measurement (steps 1 and 6).
-- Frame spikes of 1 s or more, cause unknown; POM cost is pack-side.
 - Pinned: smaller far normal/specular (about 500-600 MiB; needs a shader change).
 - Steps 3 and 5 (virtual terrain path, retiring the near atlas) are not started.
+
+Next tasks, in order (not started unless noted):
+
+1. Frame spikes of 1 s or more: use the new slow-frame report to correlate
+   rescale, upload and eviction work with the longest frames.
+2. Bounded PBR cache reload: no crash and memory stayed bounded; confirm visual
+   correctness and watch whether the approximately one-second pause persists.
+3. Bounded decoding during pack loading (step 2 below); wait for the laptop log.
+4. A fallback budget for AMD and Intel GPUs, where memory detection is unavailable
+   and the 4096 MiB config budget is too high for 8 GiB cards.
+5. Parallelize the PBR reduction (about 8 s of a cold build).
+6. Unit tests for the rescale and free-slot paths where the slot-scaling bugs lived.
+7. Cleanup: the `wt-*` bisect worktrees and the `nearMipTiering` alias.
+8. Unlikely: smaller far normal/specular (needs a shader change and reopens
+   "PBR stays vanilla"), and steps 3 and 5.
+
+### Shader-off reload heap test, 2026-11-29
+
+The earlier shader-off reload reached 7.6 GiB heap use, with 5.1 GiB in live
+`int[]` arrays, then crashed with `OutOfMemoryError`. The crash report's top
+stack was Ixeris event polling, not the allocation site.
+
+With `-Datlasstream.pbrSourceCacheMiB=256` (default), a repeat reload completed
+without crashing. Immediately afterward, heap use was 5.2 GiB and `int[]` was
+304 MiB; after collection, heap use was 1.7 GiB and `int[]` was 301 MiB. The
+user experienced a prolonged 0-FPS freeze before recovery. Repeated virtual
+PBR source-geometry warnings for the same sprites suggest the bounded cache
+was rebuilding evicted sources too often. A follow-up added access-order LRU
+touching and bulk pixel access to reduce that churn. On the follow-up shader-off
+reload, the user reported only about one second at 0 FPS, then recovery. Heap
+after a collection was 1.6 GiB and `int[]` was 384 MiB. The reload completed
+without crashing; repeated source-geometry warnings remain, so rebuild churn
+and visual correctness are still being checked.
+
+The frame-timing report now retains the ten slowest frames over 50 ms and prints
+near refresh/pressure/evictions, sprite preparation, uploads, Iris sampler
+refresh, decommits, Sodium batch clears, filtering and animation timing for each.
+One 30-second sample reported 41.8 FPS, avg 13.98 ms, p95 21.97 ms and max
+94.69 ms; 9 frames exceeded 50 ms. None overlapped meaningful AtlasStream work
+(near refresh peak 38.4 ms, pressure 2.2 ms total, 2 evictions; upload peak
+9.5 ms). No 1-second spike occurred, so the rare stalls remain uncaught. The
+first report mislabeled offsets in milliseconds as seconds; corrected before
+the next capture.
 
 ## Current evidence (completed measurements, for reference)
 

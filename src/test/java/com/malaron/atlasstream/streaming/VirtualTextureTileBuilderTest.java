@@ -42,6 +42,42 @@ class VirtualTextureTileBuilderTest {
 	}
 
 	@Test
+	void copiesMipImagePixelArrayWhenAvailable() {
+		int[] pixels = {RED, GREEN, BLUE, WHITE};
+		VirtualTextureTileBuilder.MipImage image = new VirtualTextureTileBuilder.MipImage() {
+			@Override
+			public int width() {
+				return 2;
+			}
+
+			@Override
+			public int height() {
+				return 2;
+			}
+
+			@Override
+			public int pixel(int x, int y) {
+				throw new AssertionError("pixel accessor should not be used when pixel storage is available");
+			}
+
+			@Override
+			public int[] pixels() {
+				return pixels;
+			}
+		};
+		VirtualTextureTileBuilder builder = new VirtualTextureTileBuilder(
+			2, 2, 2, 1, 0, List.of(sprite("direct", 0, 0, 2, 2, 0, 0, false, image))
+		);
+
+		VirtualTextureTileBuilder.TileMip mip = builder.build(new VirtualTextureTileKey(0, 0, 0, 0), 1).get(0);
+
+		assertEquals(RED, mip.pixel(0, 0));
+		assertEquals(GREEN, mip.pixel(1, 0));
+		assertEquals(BLUE, mip.pixel(0, 1));
+		assertEquals(WHITE, mip.pixel(1, 1));
+	}
+
+	@Test
 	void copiesSpriteEdgePixelsIntoAtlasPadding() {
 		VirtualTextureTileBuilder builder = new VirtualTextureTileBuilder(
 			4,
