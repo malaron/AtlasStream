@@ -1,5 +1,6 @@
 package com.malaron.atlasstream.client.mixin;
 
+import com.malaron.atlasstream.client.atlas.AtlasRuntimeState;
 import com.malaron.atlasstream.client.diagnostics.LodPerformanceStats;
 
 import net.minecraft.client.Minecraft;
@@ -18,6 +19,7 @@ public abstract class MinecraftFrameTimingMixin {
 	private void atlasStream$startFrameTiming(boolean tick, CallbackInfo callback) {
 		atlasStream$frameStartNanos = LodPerformanceStats.isRecording() ? System.nanoTime() : 0;
 		LodPerformanceStats.beginFrame();
+		AtlasRuntimeState.serviceTileUploadsEachFrame();
 	}
 
 	@Inject(method = "renderFrame", at = @At("RETURN"))

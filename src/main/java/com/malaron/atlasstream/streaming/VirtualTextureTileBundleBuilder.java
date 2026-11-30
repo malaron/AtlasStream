@@ -18,8 +18,12 @@ public final class VirtualTextureTileBundleBuilder {
 		this.specular = specular;
 	}
 
+	// Normal and specular builders may be null for an albedo-only bundle.
 	public Bundle build(VirtualTextureTileKey key, int mipLevelCount) {
 		List<VirtualTextureTileBuilder.TileMip> albedoMips = albedo.build(key, mipLevelCount);
+		if (normal == null || specular == null) {
+			return new Bundle(new ArrayList<>(albedoMips), List.of(), List.of());
+		}
 		List<VirtualTextureTileBuilder.TileMip> normalMips = normal.build(key, mipLevelCount);
 		List<VirtualTextureTileBuilder.TileMip> specularMips = specular.build(key, mipLevelCount);
 		int count = albedoMips.size();

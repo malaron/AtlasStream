@@ -92,6 +92,35 @@ One 30-second sample reported 41.8 FPS, avg 13.98 ms, p95 21.97 ms and max
 first report mislabeled offsets in milliseconds as seconds; corrected before
 the next capture.
 
+### Shader-off tile streaming speed, 2026-11-30
+
+With shaders off, the user saw only a ~4-block sharp circle that restarted when
+moving, and blocks were slow to turn high resolution. Findings and changes:
+
+- Every streamed tile was built three times (albedo, normal, specular), though
+  nothing samples the normal/specular tiles. Without a shader pack only albedo is
+  built and cached now. The same budget holds about 3x the tiles (10,920 -> 32,761
+  at 2.66 GiB) and tiles build about 3x cheaper.
+- Queued tile requests kept the distance from when they were queued, so tiles near
+  where the player used to be were built first. Requests now refresh their
+  distance on each re-request epoch (about every 5 s).
+- A 30 s walk built ~15k tiles with 4 or 6 build threads alike, so building was
+  not the limit. Uploads were: the upload step ran only on the 20 Hz client tick
+  and always hit its 32-tile cap (600 ticks x 32 = 19.2k uploads).
+- Raising the tick cap to 128 uploaded 28-41k tiles but caused 0.4-1.5 s frame
+  spikes (27 frames over 50 ms in 30 s) that did not show in any measured
+  AtlasStream timer; the likely cause is a burst of uploads backing up the
+  driver. Uploading a few tiles every frame (6 per frame, 1.5 ms) plus 16 per
+  tick gave 37.9k uploads, 157 FPS avg, max frame 43.9 ms and no frames over
+  50 ms.
+- The tile build pool is now half the logical cores (4 to 8).
+- `/atlasstream perf` also reports tile upload time, budget hits and waiting
+  tiles, and slow-frame lines include tile upload time.
+
+Still open: ~95 finished tiles wait on average, so uploads remain the cap.
+Whether the player-visible lag spikes seen during play come from the mod is not
+established; the final sample had none over 50 ms.
+
 ## Current evidence (completed measurements, for reference)
 
 These are observations, not estimates of an 8 GiB laptop's peak:
