@@ -959,6 +959,9 @@ public final class NearAtlas implements AutoCloseable {
 			boolean logged = overflowLogged;
 			int overflows = overflowCount;
 			target = geometry(sprite, shift);
+			if (target == null && makeRoomToGrow(sprite, current, shift)) {
+				target = geometry(sprite, shift);
+			}
 			overflowLogged = logged;
 			overflowCount = overflows;
 			slotsFull = false;
@@ -988,6 +991,47 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			AtlasStream.LOGGER.warn("Could not rescale near sprite {}: {}", sprite.contents().name(), exception.getMessage());
 		}
+	}
+
+	// A preferred sprite stuck in a reduced slot would otherwise wait forever for a free full-size slot, so a
+	// lower-priority resident that holds a large enough slot is evicted for it.
+	private boolean makeRoomToGrow(TextureAtlasSprite sprite, Geometry current, int shift) {
+		if (!preferredSprites.contains(sprite)) {
+			return false;
+		}
+		int[] size = slotSize(current.width, current.height, current.padX, current.padY, shift);
+		boolean large = CompactFreeSlots.isLarge(size[0], size[1]);
+		TextureAtlasSprite victim = null;
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			TextureAtlasSprite candidate = entry.getKey();
+			Geometry g = entry.getValue();
+			if (candidate == sprite || rescaling.contains(candidate) || g.slotW < size[0] || g.slotH < size[1]
+					|| CompactFreeSlots.isLarge(g.slotW, g.slotH) != large || !canEvictFor(sprite, candidate)) {
+				continue;
+			}
+			if (victim == null || comparePriority(candidate, victim) > 0) {
+				victim = candidate;
+			}
+		}
+		if (victim == null) {
+			return false;
+		}
+		int previousBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+		try {
+			evict(victim, null);
+			checkGl("releasing sparse pages");
+		} catch (IllegalStateException exception) {
+			AtlasStream.LOGGER.error("Could not release near sprites", exception);
+			failed = true;
+			return false;
+		} finally {
+			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
+		}
+		if (distanceOf(victim) != Double.MAX_VALUE) {
+			requested.add(victim);
+			waitingForSlot.add(victim);
+		}
+		return true;
 	}
 
 	private Future<List<List<LevelData>>> submitPbr(TextureAtlasSprite sprite, Geometry geometry) {
