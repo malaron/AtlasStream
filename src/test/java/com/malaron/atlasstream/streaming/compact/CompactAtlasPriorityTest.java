@@ -36,6 +36,12 @@ class CompactAtlasPriorityTest {
 	}
 
 	@Test
+	void touchedSpriteCanReplaceOnlyAnotherTouchedSpriteThatWentStale() {
+		assertTrue(CompactAtlasPriority.canEvictStaleTouched(2_000_000_000L, 1_500_000_000L, 500_000_000L));
+		assertFalse(CompactAtlasPriority.canEvictStaleTouched(2_000_000_000L, 1_600_000_000L, 500_000_000L));
+	}
+
+	@Test
 	void unneededResidentsAreEvictableButUnneededRequestsCannotDisplaceNeededSprites() {
 		assertTrue(CompactAtlasPriority.canEvict(false, 0, false, Double.MAX_VALUE, 8));
 		assertFalse(CompactAtlasPriority.canEvict(false, Double.MAX_VALUE, false, 0, 8));

@@ -29,4 +29,9 @@ public final class CompactAtlasPriority {
 		}
 		return residentDistance > waitingDistance + margin;
 	}
+
+	// Touched sprites tie on distance, so one that is no longer being drawn can yield to one that is.
+	public static boolean canEvictStaleTouched(long waitingTouchedNanos, long residentTouchedNanos, long staleNanos) {
+		return waitingTouchedNanos - residentTouchedNanos >= staleNanos;
+	}
 }

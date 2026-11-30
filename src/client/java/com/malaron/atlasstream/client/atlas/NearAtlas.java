@@ -115,6 +115,8 @@ public final class NearAtlas implements AutoCloseable {
 	private static final int LARGE_SHELF_RESERVE_ROWS = 1088;
 	private static final int MAX_PRESSURE_EVICTIONS_PER_REFRESH = 128;
 	private static final double PRESSURE_SWAP_MARGIN_BLOCKS = 8.0;
+	// A touched sprite not drawn for this long (while a touched one is waiting) may give up its slot.
+	private static final long PREFERRED_STALE_NANOS = 500_000_000L;
 	private final int mipLevels;
 	private final ResourceManager resourceManager;
 	private final Layer albedo;
@@ -1017,10 +1019,20 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private boolean canEvictFor(TextureAtlasSprite waiting, TextureAtlasSprite victim) {
-		return CompactAtlasPriority.canEvict(
-			preferredSprites.contains(waiting), distanceOf(waiting),
-			preferredSprites.contains(victim), distanceOf(victim), PRESSURE_SWAP_MARGIN_BLOCKS
-		);
+		boolean waitingPreferred = preferredSprites.contains(waiting);
+		boolean victimPreferred = preferredSprites.contains(victim);
+		if (CompactAtlasPriority.canEvict(
+			waitingPreferred, distanceOf(waiting), victimPreferred, distanceOf(victim), PRESSURE_SWAP_MARGIN_BLOCKS
+		)) {
+			return true;
+		}
+		if (!waitingPreferred || !victimPreferred) {
+			return false;
+		}
+		Long waitingTouched = lastTouched.get(waiting);
+		Long victimTouched = lastTouched.get(victim);
+		return waitingTouched != null && victimTouched != null
+			&& CompactAtlasPriority.canEvictStaleTouched(waitingTouched, victimTouched, PREFERRED_STALE_NANOS);
 	}
 
 	// The compact slot size a sprite needs (as allocateSlot keys it), or -1 when it cannot be placed.
