@@ -196,12 +196,18 @@ entities and particles are prioritized over other sections. The movement
 direction is retained briefly when stopping. Among sprites of
 the same priority, residents are evicted only when a waiting sprite is more
 than eight blocks nearer. A freed slot can be split for smaller sprites and
-adjacent free rectangles can merge again; evictions can use any slot large
-enough. Still-needed evicted sprites rejoin the queue. Sections whose sprites are not all resident
+adjacent free rectangles can merge again. Released large slots are kept whole
+and reused only for matching large requests. Still-needed evicted sprites rejoin the queue. Sections whose sprites are not all resident
 are drawn from the reduced atlas. A large queue of far sprites is normal when
 the compact atlas is smaller than the view needs. To test this, launch with
 `-Datlasstream.compactSize=8192` (texels, default 16384) and watch the F3
 "Near sparse atlas" line and the `Slot pressure:` debug log lines.
+When slot scaling is enabled, animated sprites can also use smaller slots.
+If an animated sprite cannot fit at its preferred size, it tries progressively
+smaller slots before waiting; its near-atlas PBR layers use the same slot scale.
+Reduced animated sprites can grow when a larger slot becomes free, without
+evicting another sprite solely for that growth. `/atlasstream cache` reports
+fallback attempts and animation frames discarded after a slot changed.
 Evicted sprites release only pages no remaining sprite references. Adjacent
 pages are decommitted in rectangular batches to reduce driver calls without
 keeping extra pages committed.
@@ -353,7 +359,7 @@ JVM properties (add to the launcher's JVM arguments):
 | `/atlasstream config enable-on-launch <true\|false>` | Toggle automatic activation. |
 | `/atlasstream vram` | Print GPU and atlas VRAM information. |
 | `/atlasstream cache` | Print streaming/cache status. |
-| `/atlasstream near-debug` | Report near-atlas misses and slot pressure. |
+| `/atlasstream near-debug` | Report near-atlas misses, reduced slots, and growth evictions. |
 | `/atlasstream animation-debug <sprite>` | Report an animated sprite's frame and streaming state. |
 
 <details>
@@ -364,7 +370,12 @@ texel; it excludes sparse textures and other GPU allocations, and is not total
 VRAM usage. Near-atlas committed memory is reported separately. An F3 debug
 entry shows the current mode and atlas state. With Iris, `/atlasstream near-debug` reports
 missing near-atlas sprites and targeted block sections, writes details to the
-log, and includes slot-pressure information.
+log, and includes slot-pressure information. The near atlas conservatively
+prioritizes sprites used by sections that may be on screen, with a brief grace
+period after they leave view. Sprites shared with a visible section are kept
+visible; section-level tracking cannot distinguish blocks within one section.
+Set the JVM argument `-Datlasstream.nearVisibilityPriority=false` to disable
+this priority when comparing behavior.
 `/atlasstream sprite-alpha minecraft:block/poppy` compares selected source, original CPU
 mip, expected near upload and resident GPU alpha values for a static sprite. This diagnostic
 synchronously reads GPU pixels and can briefly hitch; its output is also

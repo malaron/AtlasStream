@@ -34,4 +34,32 @@ public final class CompactAtlasPriority {
 	public static boolean canEvictStaleTouched(long waitingTouchedNanos, long residentTouchedNanos, long staleNanos) {
 		return waitingTouchedNanos - residentTouchedNanos >= staleNanos;
 	}
+
+	public static boolean canEvictForGrowth(boolean growingPreferred, boolean residentPreferred) {
+		return growingPreferred && !residentPreferred;
+	}
+
+	public static int compareVisibility(boolean firstVisible, boolean secondVisible) {
+		return Boolean.compare(secondVisible, firstVisible);
+	}
+
+	public static boolean canDisplaceOffscreen(boolean incomingVisible, boolean residentVisible, boolean residentKnown) {
+		return incomingVisible && !residentVisible && residentKnown;
+	}
+
+	public static boolean sectionMayBeVisible(
+		double dx, double dy, double dz, double forwardX, double forwardY, double forwardZ,
+		double drawReach, double halfAngle, double sectionRadius
+	) {
+		double distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+		if (distance - sectionRadius > drawReach) {
+			return false;
+		}
+		if (distance <= sectionRadius) {
+			return true;
+		}
+		double cosine = (dx * forwardX + dy * forwardY + dz * forwardZ) / distance;
+		double angle = Math.acos(Math.max(-1.0, Math.min(1.0, cosine)));
+		return angle <= halfAngle + Math.asin(Math.min(1.0, sectionRadius / distance));
+	}
 }
