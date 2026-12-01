@@ -353,6 +353,9 @@ public final class LodCommands {
 			return 0;
 		}
 
+		String growth = near.growthDebugLine();
+		source.sendFeedback(Component.literal(growth));
+		AtlasStream.LOGGER.info("Near debug: {}", growth);
 		var camera = client.gameRenderer.mainCamera().position();
 		int x = Math.floorDiv((int) Math.floor(camera.x), 16);
 		int y = Math.floorDiv((int) Math.floor(camera.y), 16);
