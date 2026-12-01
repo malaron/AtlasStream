@@ -115,8 +115,10 @@ public final class LowAtlasPacker {
 		return factor;
 	}
 
+	// Entity textures reach the block atlas only through mods that bake block entities into terrain. Their sheets are
+	// small and hold UV islands, so reducing them shifts island edges and blurs the seams between parts.
 	private static int reductionFactorForSprite(Sprite sprite, int targetResolution) {
-		return sprite.identifier().getPath().startsWith("entity/conduit/")
+		return sprite.identifier().getPath().startsWith("entity/")
 			? 1
 			: reductionFactor(sprite.width(), sprite.height(), targetResolution);
 	}
