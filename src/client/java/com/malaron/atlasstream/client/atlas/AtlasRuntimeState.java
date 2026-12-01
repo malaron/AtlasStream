@@ -3664,6 +3664,15 @@ public final class AtlasRuntimeState {
 		lowResolutionTexture = null;
 		boolean atlasOwnsTexture = atlasOwnsLowResolutionTexture;
 		atlasOwnsLowResolutionTexture = false;
+		if (texture != null) {
+			// GL ids are reused, so a holder left under this id would hand block-atlas PBR maps to whichever
+			// texture (such as the shulker atlas) receives the id next.
+			try {
+				int glId = (Integer) texture.getClass().getMethod("iris$getGlId").invoke(texture);
+				IrisPbrAtlasReducer.unregisterHolder(glId);
+			} catch (ReflectiveOperationException | RuntimeException ignored) {
+			}
+		}
 		if (!originalAtlasResident && !atlasOwnsTexture && textureView != null) {
 			textureView.close();
 		}
