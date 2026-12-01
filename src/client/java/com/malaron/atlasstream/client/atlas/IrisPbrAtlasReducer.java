@@ -287,9 +287,34 @@ public final class IrisPbrAtlasReducer {
 		}
 	}
 
+	// Iris hands every texture without PBR maps one shared 1x1 placeholder holder. Shrinking its textures in place
+	// would give those maps to every non-PBR texture (such as the shulker atlas).
+	private static boolean isPlaceholderHolder(Object holder, Class<?> holderInterface) throws ReflectiveOperationException {
+		Object normal = holderInterface.getMethod("normalTexture").invoke(holder);
+		if (!(normal instanceof AbstractTexture texture)) {
+			return false;
+		}
+		GpuTexture gpu = ((AbstractTextureAccessor) texture).atlasStream$getTexture();
+		return gpu != null && gpu.getWidth(0) == 1 && gpu.getHeight(0) == 1;
+	}
+
 	// Returns the PBR atlas objects that now own reduced textures, so Iris's full-size animation uploads can be skipped.
 	static List<Object> apply(Object holder, GpuTexture reducedAlbedo, Images images) {
 		List<Object> reduced = new ArrayList<>();
+		if (holder != null) {
+			try {
+				Class<?> holderInterface = Class.forName(
+					"net.irisshaders.iris.pbr.texture.PBRTextureHolder",
+					false,
+					IrisPbrAtlasReducer.class.getClassLoader()
+				);
+				if (isPlaceholderHolder(holder, holderInterface)) {
+					holder = null;
+				}
+			} catch (ReflectiveOperationException | RuntimeException exception) {
+				AtlasStream.LOGGER.warn("Could not inspect the Iris PBR holder", exception);
+			}
+		}
 		if (holder != null) {
 			try {
 				Class<?> holderInterface = Class.forName(
