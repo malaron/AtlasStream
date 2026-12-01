@@ -127,11 +127,11 @@ public final class AtlasRuntimeState {
 	private AtlasRuntimeState() {
 	}
 
-	private static void cancelActiveBuild() {
+	private static boolean cancelActiveBuild() {
 		CompletableFuture<?> future = activeBuildFuture;
 		boolean hadActiveBuild = future != null || BUILDING.get();
 		if (!hadActiveBuild) {
-			return;
+			return false;
 		}
 		generation++;
 		if (future != null) {
@@ -142,6 +142,7 @@ public final class AtlasRuntimeState {
 		reloadBuildRunning = false;
 		parkedActivation = null;
 		AtlasStream.LOGGER.info("Cancelled stale low-resolution atlas build");
+		return true;
 	}
 
 	public static GpuTextureView reloadFallbackView(TextureAtlas atlas) {
@@ -2151,7 +2152,12 @@ public final class AtlasRuntimeState {
 
 	public static synchronized void beforeAtlasReload(TextureAtlas atlas) {
 		if (TextureAtlas.LOCATION_BLOCKS.equals(atlas.location())) {
-			cancelActiveBuild();
+			// A reload that interrupts a build before it activated (for example the launch build waiting for Iris)
+			// leaves nothing enabled, so the rebuild would otherwise never run again.
+			if (cancelActiveBuild()) {
+				reloadRebuildPending = true;
+				launchRebuild = launchRebuild || !distancePreviewEnabled;
+			}
 			if (previewedAtlas == atlas) {
 				retainLowAtlasFallback();
 				setBuildPhase("Resource pack changed; preparing AtlasStream...");
