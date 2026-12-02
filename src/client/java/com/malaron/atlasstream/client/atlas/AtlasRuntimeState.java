@@ -3166,7 +3166,7 @@ public final class AtlasRuntimeState {
 		GpuTextureView textureView = null;
 		GpuTexture remapTexture = device.createTexture(
 			"AtlasStream low-atlas UV remap",
-			GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
+			GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_COPY_SRC | GpuTexture.USAGE_TEXTURE_BINDING,
 			com.mojang.renderpearl.api.GpuFormat.RGBA8_UNORM,
 			image.remap().getWidth(),
 			image.remap().getHeight(),
