@@ -36,6 +36,8 @@ import com.malaron.atlasstream.streaming.compact.CompactFreeSlots;
 import com.malaron.atlasstream.streaming.compact.CompactHybridLayout;
 import com.malaron.atlasstream.streaming.compact.CompactPendingQueue;
 import com.malaron.atlasstream.streaming.compact.CompactSectionResidency;
+import com.malaron.atlasstream.streaming.compact.CompactSlotFallback;
+import com.malaron.atlasstream.streaming.compact.RecentVisibleSprites;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -108,6 +110,14 @@ public final class NearAtlas implements AutoCloseable {
 	// Nearest distance in blocks from the camera to a section using each sprite; render thread only.
 	private java.util.Map<TextureAtlasSprite, Double> spriteDistance = new java.util.HashMap<>();
 	private Set<TextureAtlasSprite> preferredSprites = Set.of();
+	private Set<TextureAtlasSprite> visibleSprites = Set.of();
+	private final RecentVisibleSprites<TextureAtlasSprite> recentVisible = new RecentVisibleSprites<>();
+	private static final boolean VISIBILITY_PRIORITY = Boolean.parseBoolean(
+		System.getProperty("atlasstream.nearVisibilityPriority", "true"));
+	private static final long VISIBLE_GRACE_NANOS = 1_000_000_000L;
+	private static final int MAX_VISIBILITY_SWAPS_PER_REFRESH = 2;
+	private int visibilitySwapsThisRefresh;
+	private long visibilitySwaps;
 	private final NearMovementLookahead movementLookahead = new NearMovementLookahead();
 	private static final long PRESSURE_EVICT_BUDGET_NANOS = 6_000_000L;
 	private static final int LARGE_SLOT_MIN_SIDE = 512;
@@ -115,6 +125,8 @@ public final class NearAtlas implements AutoCloseable {
 	private static final int LARGE_SHELF_RESERVE_ROWS = 1088;
 	private static final int MAX_PRESSURE_EVICTIONS_PER_REFRESH = 128;
 	private static final double PRESSURE_SWAP_MARGIN_BLOCKS = 8.0;
+	// A touched sprite not drawn for this long (while a touched one is waiting) may give up its slot.
+	private static final long PREFERRED_STALE_NANOS = 500_000_000L;
 	private final int mipLevels;
 	private final ResourceManager resourceManager;
 	private final Layer albedo;
@@ -163,6 +175,15 @@ public final class NearAtlas implements AutoCloseable {
 	private final java.util.Set<TextureAtlasSprite> rescaling = new java.util.HashSet<>();
 	private int rescaledUp;
 	private int rescaledDown;
+	private int animatedFallbacks;
+	private int staleAnimationFrames;
+	private long growEvictionAttempts;
+	private long growScansAvoided;
+	private long growEvictions;
+	private long growsAfterEviction;
+	private String lastGrowEviction = "none";
+	private String lastGrowAfterEviction = "none";
+	private final java.util.Map<TextureAtlasSprite, String> growthVictims = new java.util.HashMap<>();
 	private volatile Set<TextureAtlasSprite> activeSprites = Set.of();
 	private volatile double nearReach = -1.0;
 	private volatile double cameraX;
@@ -699,6 +720,7 @@ public final class NearAtlas implements AutoCloseable {
 
 		Set<TextureAtlasSprite> active = new java.util.HashSet<>();
 		Set<TextureAtlasSprite> preferred = new java.util.HashSet<>();
+		Set<TextureAtlasSprite> visibleSpritesNow = new java.util.HashSet<>();
 		var demand = new com.malaron.atlasstream.streaming.NearestSpriteDemand<TextureAtlasSprite>();
 		Set<TextureAtlasSprite> needed = demand.sprites();
 		if (radius > 0.0) {
@@ -737,17 +759,12 @@ public final class NearAtlas implements AutoCloseable {
 						sectionX, sectionY, sectionZ, camera.x, camera.y, camera.z)) {
 					preferred.addAll(entry.getValue());
 				}
-				if (distance - SECTION_RADIUS > drawReach) {
-					continue;
-				}
-				boolean visible = distance <= SECTION_RADIUS;
-				if (!visible) {
-					double cos = (dx * forward.x() + dy * forward.y() + dz * forward.z()) / distance;
-					double angle = Math.acos(Math.max(-1.0, Math.min(1.0, cos)));
-					visible = angle <= halfAngle + Math.asin(Math.min(1.0, SECTION_RADIUS / distance));
-				}
+				boolean visible = CompactAtlasPriority.sectionMayBeVisible(
+					dx, dy, dz, forward.x(), forward.y(), forward.z(), drawReach, halfAngle, SECTION_RADIUS
+				);
 				if (visible) {
 					for (TextureAtlasSprite sprite : entry.getValue()) {
+						visibleSpritesNow.add(sprite);
 						if (sprite.contents().isAnimated()) {
 							active.add(sprite);
 						}
@@ -767,6 +784,7 @@ public final class NearAtlas implements AutoCloseable {
 			} else if (age <= TOUCH_RECENT_NANOS) {
 				demand.record(entry.getKey(), 0.0);
 				preferred.add(entry.getKey());
+				visibleSpritesNow.add(entry.getKey());
 				if (entry.getKey().contents().isAnimated()) {
 					active.add(entry.getKey());
 				}
@@ -788,6 +806,9 @@ public final class NearAtlas implements AutoCloseable {
 		activeSprites = active;
 		spriteDistance = demand.distances();
 		preferredSprites = preferred;
+		visibleSprites = VISIBILITY_PRIORITY
+			? recentVisible.update(visibleSpritesNow, now, VISIBLE_GRACE_NANOS) : Set.of();
+		visibilitySwapsThisRefresh = 0;
 		compactPending.prioritiesChanged();
 		retryIncoming.removeIf(sprite -> {
 			if (needed.contains(sprite)) {
@@ -818,8 +839,7 @@ public final class NearAtlas implements AutoCloseable {
 			CompactFreeSlots free = freeSlots.copy();
 			reserveRetries(free);
 			for (TextureAtlasSprite sprite : waiting) {
-				long key = slotKey(sprite);
-				if (allocateFrom(free, key)) {
+				if (reserveSprite(free, sprite)) {
 					retryIncoming.add(sprite);
 					waitingForSlot.remove(sprite);
 				}
@@ -846,15 +866,17 @@ public final class NearAtlas implements AutoCloseable {
 		return Math.min(Math.min(byHeight, MAX_SHIFT_LIMIT), Integer.numberOfTrailingZeros(cell));
 	}
 
-	private int shiftFor(TextureAtlasSprite sprite, double blocks, int current, boolean resident) {
+	private int maxShiftFor(TextureAtlasSprite sprite) {
 		int max = maxShift();
-		if (max == 0 || sprite.contents().isAnimated()) {
-			return 0;
-		}
 		int side = Math.min(sprite.contents().width(), sprite.contents().height());
 		while (max > 0 && (side >> max) < MIN_SHIFTED_SIDE) {
 			max--;
 		}
+		return max;
+	}
+
+	private int shiftFor(TextureAtlasSprite sprite, double blocks, int current, boolean resident) {
+		int max = maxShiftFor(sprite);
 		// The thresholds are tuned for 1024px sprites; a smaller texture needs its detail at proportionally larger distances.
 		double distance = blocks * Math.max(sprite.contents().width(), sprite.contents().height()) / 1024.0;
 		int wanted = shiftAt(distance, 0.0);
@@ -933,11 +955,21 @@ public final class NearAtlas implements AutoCloseable {
 			}
 		}
 		changes.sort(this::comparePriority);
+		boolean visibleMissing = retryIncoming.stream().anyMatch(visibleSprites::contains)
+			|| jobs.stream().anyMatch(job -> job.previous == null && visibleSprites.contains(job.sprite));
+		// During this pass candidates can be removed or start rescaling, but cannot become newly eligible.
+		Set<Long> unavailableGrowthSlots = new java.util.HashSet<>();
 		for (TextureAtlasSprite sprite : changes) {
 			if (rescaling.size() >= MAX_RESCALES_IN_FLIGHT) {
 				break;
 			}
-			startRescale(sprite, resident.get(sprite), desiredShift(sprite, resident.get(sprite)));
+			Geometry current = resident.get(sprite);
+			if (current != null) {
+				int desired = desiredShift(sprite, current);
+				if (!visibleMissing || desired >= current.shift) {
+					startRescale(sprite, current, desired, unavailableGrowthSlots);
+				}
+			}
 		}
 	}
 
@@ -950,13 +982,21 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	// Shrinking reuses the corner of the sprite's own slot, so it cannot fail; growing needs a free slot and is retried.
-	private void startRescale(TextureAtlasSprite sprite, Geometry current, int shift) {
+	private void startRescale(TextureAtlasSprite sprite, Geometry current, int shift, Set<Long> unavailableGrowthSlots) {
 		boolean grow = shift < current.shift;
 		Geometry target;
+		String growthVictim = null;
 		if (grow) {
 			boolean logged = overflowLogged;
 			int overflows = overflowCount;
+			slotsFull = false;
 			target = geometry(sprite, shift);
+			if (target == null && slotsFull && !sprite.contents().isAnimated()) {
+				growthVictim = makeRoomToGrow(sprite, current, shift, unavailableGrowthSlots);
+				if (growthVictim != null) {
+					target = geometry(sprite, shift);
+				}
+			}
 			overflowLogged = logged;
 			overflowCount = overflows;
 			slotsFull = false;
@@ -976,16 +1016,72 @@ public final class NearAtlas implements AutoCloseable {
 		boolean ownsSlot = target.x != current.x || target.y != current.y;
 		try {
 			Geometry geometry = target;
-			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
+			FrameKey frame = lastFrame.getOrDefault(sprite, FIRST_FRAME);
+			List<LevelData> albedoLevels = animationLevels(sprite, geometry, frame);
 			Future<List<List<LevelData>>> pbr = submitPbr(sprite, geometry);
 			rescaling.add(sprite);
-			jobs.add(new Job(sprite, geometry, albedoLevels, pbr, current));
+			jobs.add(new Job(sprite, geometry, albedoLevels, pbr, current, growthVictim, frame));
 		} catch (RuntimeException exception) {
 			if (ownsSlot) {
 				freeSlot(target);
 			}
 			AtlasStream.LOGGER.warn("Could not rescale near sprite {}: {}", sprite.contents().name(), exception.getMessage());
 		}
+	}
+
+	// A preferred sprite stuck in a reduced slot would otherwise wait forever for a free full-size slot, so a
+	// lower-priority resident that holds a large enough slot is evicted for it.
+	private String makeRoomToGrow(TextureAtlasSprite sprite, Geometry current, int shift, Set<Long> unavailableGrowthSlots) {
+		if (!preferredSprites.contains(sprite)) {
+			return null;
+		}
+		int[] size = slotSize(current.width, current.height, current.padX, current.padY, shift);
+		long slotKey = ((long) size[0] << 32) | size[1];
+		if (visibleSprites.contains(sprite)) {
+			slotKey ^= Long.MIN_VALUE;
+		}
+		if (unavailableGrowthSlots.contains(slotKey)) {
+			growScansAvoided++;
+			return null;
+		}
+		growEvictionAttempts++;
+		TextureAtlasSprite victim = null;
+		for (java.util.Map.Entry<TextureAtlasSprite, Geometry> entry : resident.entrySet()) {
+			TextureAtlasSprite candidate = entry.getKey();
+			Geometry g = entry.getValue();
+			if (candidate == sprite || rescaling.contains(candidate)
+					|| !CompactFreeSlots.canReuseReleasedSlot(g.slotW, g.slotH, size[0], size[1])
+					|| !canEvictForGrowth(sprite, candidate)
+					|| !visibilitySwapAvailable(sprite, candidate)) {
+				continue;
+			}
+			if (victim == null || comparePriority(candidate, victim) > 0) {
+				victim = candidate;
+			}
+		}
+		if (victim == null) {
+			unavailableGrowthSlots.add(slotKey);
+			return null;
+		}
+		int previousBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
+		try {
+			evict(victim, null);
+			recordVisibilitySwap(sprite, victim);
+			growEvictions++;
+			lastGrowEviction = sprite.contents().name() + " displaced " + victim.contents().name();
+			checkGl("releasing sparse pages");
+		} catch (IllegalStateException exception) {
+			AtlasStream.LOGGER.error("Could not release near sprites", exception);
+			failed = true;
+			return null;
+		} finally {
+			GL11.glBindTexture(GL11.GL_TEXTURE_2D, previousBinding);
+		}
+		if (distanceOf(victim) != Double.MAX_VALUE) {
+			requested.add(victim);
+			waitingForSlot.add(victim);
+		}
+		return victim.contents().name().toString();
 	}
 
 	private Future<List<List<LevelData>>> submitPbr(TextureAtlasSprite sprite, Geometry geometry) {
@@ -1010,6 +1106,10 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private int comparePriority(TextureAtlasSprite first, TextureAtlasSprite second) {
+		int visibility = CompactAtlasPriority.compareVisibility(visibleSprites.contains(first), visibleSprites.contains(second));
+		if (visibility != 0) {
+			return visibility;
+		}
 		return CompactAtlasPriority.compare(
 			preferredSprites.contains(first), distanceOf(first),
 			preferredSprites.contains(second), distanceOf(second)
@@ -1017,14 +1117,59 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private boolean canEvictFor(TextureAtlasSprite waiting, TextureAtlasSprite victim) {
-		return CompactAtlasPriority.canEvict(
-			preferredSprites.contains(waiting), distanceOf(waiting),
-			preferredSprites.contains(victim), distanceOf(victim), PRESSURE_SWAP_MARGIN_BLOCKS
+		if (visibleSprites.contains(victim)) {
+			return false;
+		}
+		if (isVisibilitySwap(waiting, victim)) {
+			return true;
+		}
+		boolean waitingPreferred = preferredSprites.contains(waiting);
+		boolean victimPreferred = preferredSprites.contains(victim);
+		if (CompactAtlasPriority.canEvict(
+			waitingPreferred, distanceOf(waiting), victimPreferred, distanceOf(victim), PRESSURE_SWAP_MARGIN_BLOCKS
+		)) {
+			return true;
+		}
+		if (!waitingPreferred || !victimPreferred) {
+			return false;
+		}
+		Long waitingTouched = lastTouched.get(waiting);
+		Long victimTouched = lastTouched.get(victim);
+		return waitingTouched != null && victimTouched != null
+			&& CompactAtlasPriority.canEvictStaleTouched(waitingTouched, victimTouched, PREFERRED_STALE_NANOS);
+	}
+
+	private boolean isVisibilitySwap(TextureAtlasSprite incoming, TextureAtlasSprite victim) {
+		return CompactAtlasPriority.canDisplaceOffscreen(
+			visibleSprites.contains(incoming), visibleSprites.contains(victim), spriteDistance.containsKey(victim)
 		);
+	}
+
+	private boolean visibilitySwapAvailable(TextureAtlasSprite incoming, TextureAtlasSprite victim) {
+		return !isVisibilitySwap(incoming, victim) || visibilitySwapsThisRefresh < MAX_VISIBILITY_SWAPS_PER_REFRESH;
+	}
+
+	private void recordVisibilitySwap(TextureAtlasSprite incoming, TextureAtlasSprite victim) {
+		if (isVisibilitySwap(incoming, victim)) {
+			visibilitySwapsThisRefresh++;
+			visibilitySwaps++;
+		}
+	}
+
+	private boolean canEvictForGrowth(TextureAtlasSprite growing, TextureAtlasSprite victim) {
+		if (visibleSprites.contains(victim)) {
+			return false;
+		}
+		return isVisibilitySwap(growing, victim)
+			|| CompactAtlasPriority.canEvictForGrowth(preferredSprites.contains(growing), preferredSprites.contains(victim));
 	}
 
 	// The compact slot size a sprite needs (as allocateSlot keys it), or -1 when it cannot be placed.
 	private long slotKey(TextureAtlasSprite sprite) {
+		return slotKey(sprite, initialShift(sprite));
+	}
+
+	private long slotKey(TextureAtlasSprite sprite, int shift) {
 		int w = sprite.contents().width();
 		int h = sprite.contents().height();
 		int padX = Math.round(sprite.getU0() * bigWidth) - sprite.getX();
@@ -1032,7 +1177,7 @@ public final class NearAtlas implements AutoCloseable {
 		if (w <= 0 || h <= 0 || padX < 0 || padY < 0) {
 			return -1L;
 		}
-		int[] size = slotSize(w, h, padX, padY, initialShift(sprite));
+		int[] size = slotSize(w, h, padX, padY, shift);
 		return ((long) size[0] << 32) | size[1];
 	}
 
@@ -1040,9 +1185,15 @@ public final class NearAtlas implements AutoCloseable {
 		return key != -1L && free.allocate((int) (key >>> 32), (int) key) != null;
 	}
 
+	private boolean reserveSprite(CompactFreeSlots free, TextureAtlasSprite sprite) {
+		int initial = initialShift(sprite);
+		int max = sprite.contents().isAnimated() ? Math.max(initial, maxShiftFor(sprite)) : initial;
+		return CompactSlotFallback.allocate(initial, max, shift -> allocateFrom(free, slotKey(sprite, shift))) >= 0;
+	}
+
 	private void reserveRetries(CompactFreeSlots free) {
 		for (TextureAtlasSprite retry : retryIncoming) {
-			allocateFrom(free, slotKey(retry));
+			reserveSprite(free, retry);
 		}
 	}
 
@@ -1074,7 +1225,7 @@ public final class NearAtlas implements AutoCloseable {
 					break;
 				}
 				long key = slotKey(sprite);
-				if (allocateFrom(free, key)) {
+				if (reserveSprite(free, sprite)) {
 					continue;
 				}
 				if (key == -1L) {
@@ -1085,9 +1236,9 @@ public final class NearAtlas implements AutoCloseable {
 				TextureAtlasSprite victim = null;
 				for (TextureAtlasSprite candidate : victims) {
 					Geometry g = resident.get(candidate);
-					if (g != null && g.slotW >= wantedWidth && g.slotH >= wantedHeight
-							&& CompactFreeSlots.isLarge(g.slotW, g.slotH) == CompactFreeSlots.isLarge(wantedWidth, wantedHeight)
-							&& canEvictFor(sprite, candidate)) {
+					if (g != null && !rescaling.contains(candidate)
+							&& CompactFreeSlots.canReuseReleasedSlot(g.slotW, g.slotH, wantedWidth, wantedHeight)
+							&& canEvictFor(sprite, candidate) && visibilitySwapAvailable(sprite, candidate)) {
 						victim = candidate;
 						break;
 					}
@@ -1099,6 +1250,7 @@ public final class NearAtlas implements AutoCloseable {
 				free.releaseSlot(geometry.x, geometry.y, geometry.slotW, geometry.slotH);
 				allocateFrom(free, key);
 				evict(victim, releasedPages);
+				recordVisibilitySwap(sprite, victim);
 				if (needed.contains(victim)) {
 					// Still wanted, but farther than the sprite taking its slot: queue it behind nearer ones
 					// instead of letting the next refresh re-request it and win the slot back.
@@ -1368,12 +1520,8 @@ public final class NearAtlas implements AutoCloseable {
 				continue;
 			}
 			Geometry geometry = resident.get(sprite);
-			preparing.put(sprite, new PreparedFrame(key, executor.submit(() -> {
-				List<LevelData> current = albedoLevels(sprite, geometry, key.frame);
-				return key.weight > 0.0F
-					? blend(current, albedoLevels(sprite, geometry, key.nextFrame), key.weight)
-					: current;
-			})));
+			preparing.put(sprite, new PreparedFrame(key, geometry,
+				executor.submit(() -> animationLevels(sprite, geometry, key))));
 		}
 
 		List<List<LevelData>> batch = new ArrayList<>();
@@ -1385,7 +1533,8 @@ public final class NearAtlas implements AutoCloseable {
 					continue;
 				}
 				ready.remove();
-				if (!resident.containsKey(entry.getKey())) {
+				if (!isCurrentAnimationGeometry(entry.getValue().geometry, resident.get(entry.getKey()))) {
+					staleAnimationFrames++;
 					continue;
 				}
 				batch.add(entry.getValue().levels.get());
@@ -1416,6 +1565,17 @@ public final class NearAtlas implements AutoCloseable {
 				peakBacklog = 0;
 				windowTicks = 0;
 			}
+	}
+
+	static boolean isCurrentAnimationGeometry(Object prepared, Object current) {
+		return current != null && prepared == current;
+	}
+
+	private List<LevelData> animationLevels(TextureAtlasSprite sprite, Geometry geometry, FrameKey key) {
+		List<LevelData> current = albedoLevels(sprite, geometry, key.frame);
+		return key.weight > 0.0F
+			? blend(current, albedoLevels(sprite, geometry, key.nextFrame), key.weight)
+			: current;
 	}
 
 	private static List<LevelData> blend(List<LevelData> current, List<LevelData> next, float weight) {
@@ -1486,6 +1646,14 @@ public final class NearAtlas implements AutoCloseable {
 		lines.add(fullSizeSummary());
 		lines.addAll(mipBrightnessLines());
 		return lines;
+	}
+
+	public String growthDebugLine() {
+		return "Near growth eviction (since atlas creation): " + growEvictionAttempts + " scans, "
+			+ growScansAvoided + " repeated scans avoided, " + growEvictions + " evictions, "
+			+ growsAfterEviction + " completed grows; last eviction: "
+			+ lastGrowEviction + "; last completed: " + lastGrowAfterEviction
+			+ "; visibility priority " + (VISIBILITY_PRIORITY ? "on" : "off") + ", swaps: " + visibilitySwaps;
 	}
 
 	// Which sprites still hold full-size large slots: preferred ones, or bucketed by distance in blocks.
@@ -1564,7 +1732,8 @@ public final class NearAtlas implements AutoCloseable {
 				+ residentSprites + " sprites resident, " + (jobs.size() + incoming.size() + compactPending.size() + retryIncoming.size())
 				+ " pending, " + evictedSprites + " evicted, " + failedSprites + " failed, " + waitingForSlot.size() + " waiting for a slot, " + overflowCount + " slot overflows",
 			"Near animation: " + activeSprites.size() + " sprites active, " + uploadsPerSecond + " uploads/s, backlog avg "
-				+ String.format(java.util.Locale.ROOT, "%.0f", averageBacklog) + " peak " + displayedPeak,
+				+ String.format(java.util.Locale.ROOT, "%.0f", averageBacklog) + " peak " + displayedPeak
+				+ ", " + animatedFallbacks + " reduced-slot fallback attempts, " + staleAnimationFrames + " stale frames discarded",
 			"Near slot scaling: " + (maxShift() > 0
 				? tierSummary() + ", " + rescaledUp + " grown, " + rescaledDown + " shrunk, "
 					+ rescaling.size() + " in flight (1/2 size beyond " + SHIFT_BLOCKS[0] + " blocks, 1/4 beyond " + SHIFT_BLOCKS[1] + ", 1/8 beyond " + SHIFT_BLOCKS[2] + ")"
@@ -1595,7 +1764,8 @@ public final class NearAtlas implements AutoCloseable {
 		}
 		Set<TextureAtlasSprite> recorded = sectionSprites.get(SodiumChunkMeshPriority.packSection(x, y, z));
 		if (recorded == null) {
-			lines.add(section + ": no sprite usage recorded; currently treated as resolved.");
+			lines.add(section + ": no sprite usage recorded; near-atlas section "
+				+ (isHybrid() ? "resolved by hybrid fallback." : "unresolved (uses low atlas)."));
 			return lines;
 		}
 		List<TextureAtlasSprite> missing = new ArrayList<>();
@@ -1606,7 +1776,25 @@ public final class NearAtlas implements AutoCloseable {
 		}
 		missing.sort(java.util.Comparator.comparing(sprite -> sprite.contents().name().toString()));
 		lines.add(section + ": " + recorded.size() + " recorded sprites, " + missing.size()
-			+ " not resident; atlas " + (warm ? "warm" : "warming") + ".");
+			+ " not resident; atlas " + (warm ? "warm" : "warming")
+			+ (sectionResolved(SodiumChunkMeshPriority.packSection(x, y, z))
+				? "; near-atlas section resolved." : "; near-atlas section unresolved (uses low atlas)."));
+		List<TextureAtlasSprite> grown = new ArrayList<>();
+		for (TextureAtlasSprite sprite : recorded) {
+			if (growthVictims.containsKey(sprite)) {
+				grown.add(sprite);
+			}
+		}
+		grown.sort(java.util.Comparator.comparing(sprite -> sprite.contents().name().toString()));
+		for (int i = 0; i < Math.min(grown.size(), 10); i++) {
+			TextureAtlasSprite sprite = grown.get(i);
+			Geometry current = resident.get(sprite);
+			lines.add("  " + sprite.contents().name() + ": grew after displacing " + growthVictims.get(sprite)
+				+ "; current " + (current == null ? "not resident" : "1/" + (1 << current.shift) + " size"));
+		}
+		if (grown.size() > 10) {
+			lines.add("  " + (grown.size() - 10) + " additional sprites grew after eviction.");
+		}
 		int limit = Math.min(missing.size(), 20);
 		for (int i = 0; i < limit; i++) {
 			TextureAtlasSprite sprite = missing.get(i);
@@ -1619,9 +1807,9 @@ public final class NearAtlas implements AutoCloseable {
 			double waitingDistance = distanceOf(sprite);
 			for (var entry : resident.entrySet()) {
 				Geometry g = entry.getValue();
-				if (key != -1L && g.slotW >= wantedWidth && g.slotH >= wantedHeight) {
+				if (key != -1L && CompactFreeSlots.canReuseReleasedSlot(g.slotW, g.slotH, wantedWidth, wantedHeight)) {
 					compatible++;
-					if (canEvictFor(sprite, entry.getKey())) {
+					if (!rescaling.contains(entry.getKey()) && canEvictFor(sprite, entry.getKey())) {
 						eligible++;
 					}
 				}
@@ -1634,10 +1822,31 @@ public final class NearAtlas implements AutoCloseable {
 				+ (key == -1L ? "invalid" : (key >>> 32) + "x" + (key & 0xFFFFFFFFL))
 				+ ", distance " + formatDistance(waitingDistance)
 				+ (preferredSprites.contains(sprite) ? ", preferred" : "")
+				+ (visibleSprites.contains(sprite) ? ", visible/recent section" : "")
 				+ ", fitting free rectangles " + freeCount + ", fitting residents " + compatible + ", eligible victims " + eligible);
 		}
 		if (missing.size() > limit) {
 			lines.add("  " + (missing.size() - limit) + " additional missing sprites omitted.");
+		}
+		List<TextureAtlasSprite> shrunk = new ArrayList<>();
+		for (TextureAtlasSprite sprite : recorded) {
+			Geometry g = resident.get(sprite);
+			if (g != null && g.shift > 0) {
+				shrunk.add(sprite);
+			}
+		}
+		shrunk.sort(java.util.Comparator.comparing(sprite -> sprite.contents().name().toString()));
+		if (!shrunk.isEmpty()) {
+			lines.add("  " + shrunk.size() + " resident sprites are in reduced slots (pressure thresholds x"
+				+ String.format(java.util.Locale.ROOT, "%.2f", pressureScale) + "):");
+			for (int i = 0; i < Math.min(shrunk.size(), 20); i++) {
+				TextureAtlasSprite sprite = shrunk.get(i);
+				Geometry g = resident.get(sprite);
+				lines.add("  " + sprite.contents().name() + ": slot " + g.slotW + "x" + g.slotH + ", 1/" + (1 << g.shift)
+					+ " size, distance " + formatDistance(distanceOf(sprite))
+					+ (preferredSprites.contains(sprite) ? ", preferred" : "")
+					+ (visibleSprites.contains(sprite) ? ", visible/recent section" : ""));
+			}
 		}
 		return lines;
 	}
@@ -1760,10 +1969,29 @@ public final class NearAtlas implements AutoCloseable {
 	}
 
 	private void startJob(TextureAtlasSprite sprite) {
-		Geometry geometry = geometry(sprite, initialShift(sprite));
+		int initial = initialShift(sprite);
+		int max = sprite.contents().isAnimated() ? Math.max(initial, maxShiftFor(sprite)) : initial;
+		Geometry[] allocated = new Geometry[1];
+		int shift = CompactSlotFallback.allocate(initial, max, candidate -> {
+			slotsFull = false;
+			allocated[0] = geometry(sprite, candidate);
+			return allocated[0] != null || !slotsFull;
+		});
+		Geometry geometry = allocated[0];
 		if (geometry == null) {
 			if (slotsFull) {
 				slotsFull = false;
+				overflowCount++;
+				if (!overflowLogged) {
+					overflowLogged = true;
+					int[] size = slotSize(sprite.contents().width(), sprite.contents().height(),
+						Math.round(sprite.getU0() * bigWidth) - sprite.getX(),
+						Math.round(sprite.getV0() * bigHeight) - sprite.getY(), initial);
+					AtlasStream.LOGGER.warn(
+						"The compact near atlas ({}x{}) is full placing {} (slot {}x{}); {} resident sprites, {} waiting. Further events are counted in the near-atlas stats",
+						width, height, sprite.contents().name(), size[0], size[1], resident.size(), waitingForSlot.size()
+					);
+				}
 				waitingForSlot.add(sprite);
 			} else {
 				failedSprites++;
@@ -1777,9 +2005,12 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			return;
 		}
+		if (shift > initial) {
+			animatedFallbacks++;
+		}
 		try {
 			List<LevelData> albedoLevels = albedoLevels(sprite, geometry, 0);
-			jobs.add(new Job(sprite, geometry, albedoLevels, submitPbr(sprite, geometry), null));
+			jobs.add(new Job(sprite, geometry, albedoLevels, submitPbr(sprite, geometry), null, null, FIRST_FRAME));
 		} catch (RuntimeException exception) {
 			freeSlot(geometry);
 			failedSprites++;
@@ -1835,8 +2066,11 @@ public final class NearAtlas implements AutoCloseable {
 		int previousBinding = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
 		try {
 			List<List<LevelData>> pbr = job.pbr.get();
-			long[] newPages = pageKeys(job.albedo);
-			write(albedo, job.albedo);
+			FrameKey displayedFrame = lastFrame.getOrDefault(sprite, FIRST_FRAME);
+			List<LevelData> albedo = sprite.contents().isAnimated() && !displayedFrame.equals(job.frame)
+				? animationLevels(sprite, target, displayedFrame) : job.albedo;
+			long[] newPages = pageKeys(albedo);
+			write(this.albedo, albedo);
 			write(normal, pbr.get(0));
 			write(specular, pbr.get(1));
 			writeRemap(target, true);
@@ -1849,6 +2083,9 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			pagesBySprite.put(sprite, newPages);
 			resident.put(sprite, target);
+			if (sprite.contents().isAnimated()) {
+				lastFrame.put(sprite, displayedFrame);
+			}
 			if (shrink) {
 				if (old.slotW > target.slotW) {
 					freeSlots.release(old.x + target.slotW, old.y, old.slotW - target.slotW, target.slotH);
@@ -1866,6 +2103,11 @@ public final class NearAtlas implements AutoCloseable {
 			}
 			uncommitReleased(released);
 			checkGl("rescaling a near sprite");
+			if (job.growthVictim != null) {
+				growsAfterEviction++;
+				lastGrowAfterEviction = sprite.contents().name() + " displaced " + job.growthVictim;
+				growthVictims.put(sprite, job.growthVictim);
+			}
 			RESIDENCY_REVISION.incrementAndGet();
 		} catch (java.util.concurrent.ExecutionException | InterruptedException | RuntimeException exception) {
 			AtlasStream.LOGGER.error("Could not rescale near sprite {}", sprite.contents().name(), exception);
@@ -1907,14 +2149,6 @@ public final class NearAtlas implements AutoCloseable {
 		int[] slot = allocateSlot(slotW, slotH);
 		if (slot == null) {
 			slotsFull = true;
-			overflowCount++;
-			if (!overflowLogged) {
-				overflowLogged = true;
-				AtlasStream.LOGGER.warn(
-					"The compact near atlas ({}x{}) is full placing {} (slot {}x{}); {} resident sprites, {} waiting. Further events are counted in the near-atlas stats",
-					width, height, sprite.contents().name(), slotW, slotH, resident.size(), waitingForSlot.size()
-				);
-			}
 			return null;
 		}
 		return new Geometry(slot[0], slot[1], w, h, padX, padY, sprite.getX(), sprite.getY(), slotW, slotH, shift);
@@ -2242,7 +2476,7 @@ public final class NearAtlas implements AutoCloseable {
 	private static final class Wrapper extends AbstractTexture {
 	}
 
-	private record PreparedFrame(FrameKey key, Future<List<LevelData>> levels) {
+	private record PreparedFrame(FrameKey key, Geometry geometry, Future<List<LevelData>> levels) {
 	}
 
 	private record FrameKey(int frame, int nextFrame, float weight) {
@@ -2259,7 +2493,7 @@ public final class NearAtlas implements AutoCloseable {
 	// previous is the sprite's current geometry for a rescale and null for a new sprite.
 	private record Job(
 		TextureAtlasSprite sprite, Geometry geometry, List<LevelData> albedo,
-		Future<List<List<LevelData>>> pbr, Geometry previous
+		Future<List<List<LevelData>>> pbr, Geometry previous, String growthVictim, FrameKey frame
 	) {
 	}
 }

@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,6 +20,19 @@ class CompactFreeSlotsTest {
 		assertNull(slots.allocate(288, 288));
 		assertArrayEquals(new int[] {0, 0}, slots.allocate(1088, 1088));
 		assertNull(slots.allocate(1088, 1088));
+	}
+
+	@Test
+	void releasedSlotCompatibilityMatchesAllocator() {
+		assertTrue(CompactFreeSlots.canReuseReleasedSlot(1088, 1088, 1088, 1088));
+		assertFalse(CompactFreeSlots.canReuseReleasedSlot(1088, 1088, 544, 544));
+		assertFalse(CompactFreeSlots.canReuseReleasedSlot(1088, 1088, 288, 288));
+		assertTrue(CompactFreeSlots.canReuseReleasedSlot(288, 288, 144, 144));
+		assertFalse(CompactFreeSlots.canReuseReleasedSlot(144, 144, 288, 288));
+		CompactFreeSlots slots = new CompactFreeSlots();
+		slots.releaseSlot(0, 0, 1088, 1088);
+		assertNull(slots.allocate(544, 544));
+		assertArrayEquals(new int[] {0, 0}, slots.allocate(1088, 1088));
 	}
 
 	@Test

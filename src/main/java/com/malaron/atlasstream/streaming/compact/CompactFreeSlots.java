@@ -24,6 +24,13 @@ public final class CompactFreeSlots {
 		return Math.min(width, height) >= LARGE_MIN_SIDE;
 	}
 
+	public static boolean canReuseReleasedSlot(int slotWidth, int slotHeight, int width, int height) {
+		if (isLarge(slotWidth, slotHeight)) {
+			return isLarge(width, height) && slotWidth == width && slotHeight == height;
+		}
+		return slotWidth >= width && slotHeight >= height;
+	}
+
 	public CompactFreeSlots copy() {
 		return new CompactFreeSlots(free, large);
 	}

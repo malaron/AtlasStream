@@ -36,6 +36,38 @@ class CompactAtlasPriorityTest {
 	}
 
 	@Test
+	void touchedSpriteCanReplaceOnlyAnotherTouchedSpriteThatWentStale() {
+		assertTrue(CompactAtlasPriority.canEvictStaleTouched(2_000_000_000L, 1_500_000_000L, 500_000_000L));
+		assertFalse(CompactAtlasPriority.canEvictStaleTouched(2_000_000_000L, 1_600_000_000L, 500_000_000L));
+	}
+
+	@Test
+	void growingPreferredSpriteCanEvictOnlyNonPreferredResidents() {
+		assertTrue(CompactAtlasPriority.canEvictForGrowth(true, false));
+		assertFalse(CompactAtlasPriority.canEvictForGrowth(false, false));
+		assertTrue(CompactAtlasPriority.canEvictStaleTouched(2_000_000_000L, 1_500_000_000L, 500_000_000L));
+		assertFalse(CompactAtlasPriority.canEvictForGrowth(true, true));
+	}
+
+	@Test
+	void visibleSpritesCanDisplaceOnlyKnownOffscreenSprites() {
+		assertTrue(CompactAtlasPriority.compareVisibility(true, false) < 0);
+		assertTrue(CompactAtlasPriority.canDisplaceOffscreen(true, false, true));
+		assertFalse(CompactAtlasPriority.canDisplaceOffscreen(true, true, true));
+		assertFalse(CompactAtlasPriority.canDisplaceOffscreen(true, false, false));
+		assertFalse(CompactAtlasPriority.canDisplaceOffscreen(false, false, true));
+	}
+
+	@Test
+	void visibilityConservativelyIncludesTheCameraSectionAndRejectsBehindSections() {
+		double halfAngle = Math.PI / 4;
+		assertTrue(CompactAtlasPriority.sectionMayBeVisible(0, 0, 32, 0, 0, 1, 100, halfAngle, 14));
+		assertFalse(CompactAtlasPriority.sectionMayBeVisible(0, 0, -32, 0, 0, 1, 100, halfAngle, 14));
+		assertTrue(CompactAtlasPriority.sectionMayBeVisible(0, 0, -8, 0, 0, 1, 100, halfAngle, 14));
+		assertFalse(CompactAtlasPriority.sectionMayBeVisible(0, 0, 128, 0, 0, 1, 100, halfAngle, 14));
+	}
+
+	@Test
 	void unneededResidentsAreEvictableButUnneededRequestsCannotDisplaceNeededSprites() {
 		assertTrue(CompactAtlasPriority.canEvict(false, 0, false, Double.MAX_VALUE, 8));
 		assertFalse(CompactAtlasPriority.canEvict(false, Double.MAX_VALUE, false, 0, 8));

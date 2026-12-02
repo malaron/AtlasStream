@@ -104,6 +104,17 @@ class LowAtlasPackerTest {
 		assertEquals(8, layout.placements().get(id("minecraft:block/stone")).factor());
 	}
 
+	@Test
+	void keepsBakedBlockEntitySheetsAtSourceResolution() {
+		LowAtlasPacker.Layout layout = LowAtlasPacker.pack(List.of(
+			sprite("minecraft:entity/shulker/shulker_purple", 512),
+			sprite("minecraft:entity/chest/normal", 512)
+		), 32, 2048);
+
+		assertEquals(1, layout.placements().get(id("minecraft:entity/shulker/shulker_purple")).factor());
+		assertEquals(1, layout.placements().get(id("minecraft:entity/chest/normal")).factor());
+	}
+
 	private static LowAtlasPacker.Sprite sprite(String identifier, int size) {
 		return new LowAtlasPacker.Sprite(id(identifier), 0, 0, size, size, 0, 0);
 	}
